@@ -56,6 +56,34 @@ class TestR0Task3WeightsAndSetup(unittest.TestCase):
         self.assertIn(device, ("cpu", "cuda"))
 
 
+    def test_ensure_browser_compatible_video_transcodes_non_h264(self):
+        import cv2
+        from ai_core.video_norm import ensure_browser_compatible_video
+
+        out_dir = self.root / "out"
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1. Non-H264 video (mpeg4) should be transcoded to standard H264
+        src_mpeg4 = self.root / "fixtures" / "clips" / "synthetic_dev_01.mp4"
+        dst_h264 = out_dir / "test_norm_from_mpeg4.mp4"
+        info = ensure_browser_compatible_video(src_mpeg4, dst_h264, max_duration_sec=60.0)
+        self.assertTrue(info["transcoded"])
+        self.assertEqual(info["codec"], "h264")
+        self.assertTrue(dst_h264.exists())
+        cap = cv2.VideoCapture(str(dst_h264))
+        ok, fr = cap.read()
+        cap.release()
+        self.assertTrue(ok)
+        self.assertIsNotNone(fr)
+
+        # 2. Native H264 video should be fast-copied without re-encoding
+        src_h264 = self.root / "fixtures" / "reference" / "reference_match.mp4"
+        dst_fast = out_dir / "test_norm_fast.mp4"
+        info2 = ensure_browser_compatible_video(src_h264, dst_fast, max_duration_sec=60.0)
+        self.assertFalse(info2["transcoded"])
+        self.assertEqual(info2["codec"], "h264")
+
+
 if __name__ == "__main__":
     unittest.main()
 

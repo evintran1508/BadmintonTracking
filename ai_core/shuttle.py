@@ -102,22 +102,54 @@ def _extract_heatmap_peak(
     hmap: np.ndarray,
     orig_w: int,
     orig_h: int,
-    threshold: float = 0.5,
+    threshold: float = 0.35,
+    prev_xy: Optional[Tuple[float, float]] = None,
 ) -> Dict[str, Any]:
     max_prob = float(np.max(hmap))
     if max_prob < threshold:
         return {"x_px": None, "y_px": None, "visible": False, "conf": round(max_prob, 3)}
 
     binary = (hmap >= threshold).astype(np.uint8) * 255
-    num_labels, _labels, stats, centroids = cv2.connectedComponentsWithStats(binary)
+    num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(binary)
     if num_labels <= 1:
         return {"x_px": None, "y_px": None, "visible": False, "conf": 0.0}
 
-    best_lbl = max(range(1, num_labels), key=lambda k: int(stats[k, cv2.CC_STAT_AREA]))
-    cx, cy = float(centroids[best_lbl][0]), float(centroids[best_lbl][1])
-    x_px = round(cx * orig_w / TRACKNET_W, 2)
-    y_px = round(cy * orig_h / TRACKNET_H, 2)
-    return {"x_px": x_px, "y_px": y_px, "visible": True, "conf": round(max_prob, 3)}
+    candidates: List[Tuple[float, int, float, float]] = []
+    for lbl in range(1, num_labels):
+        area = int(stats[lbl, cv2.CC_STAT_AREA])
+        # Shuttlecock blob in 512x288 is compact (usually 2 to 75 pixels)
+        if area < 2 or area > 75:
+            continue
+        cx, cy = float(centroids[lbl][0]), float(centroids[lbl][1])
+        peak = float(np.max(hmap[labels == lbl]))
+        if peak < threshold:
+            continue
+        x_px = round(cx * orig_w / TRACKNET_W, 2)
+        y_px = round(cy * orig_h / TRACKNET_H, 2)
+        candidates.append((peak, area, x_px, y_px))
+
+    if not candidates:
+        for lbl in range(1, num_labels):
+            peak = float(np.max(hmap[labels == lbl]))
+            if peak >= 0.55:
+                cx, cy = float(centroids[lbl][0]), float(centroids[lbl][1])
+                x_px = round(cx * orig_w / TRACKNET_W, 2)
+                y_px = round(cy * orig_h / TRACKNET_H, 2)
+                candidates.append((peak, int(stats[lbl, cv2.CC_STAT_AREA]), x_px, y_px))
+        if not candidates:
+            return {"x_px": None, "y_px": None, "visible": False, "conf": round(max_prob, 3)}
+
+    if prev_xy is not None and prev_xy[0] is not None:
+        def score_cand(c: Tuple[float, int, float, float]) -> float:
+            peak, _area, x, y = c
+            dist = math.hypot(x - prev_xy[0], y - prev_xy[1])
+            dist_penalty = min(0.45, (dist / 320.0) * 0.45)
+            return peak - dist_penalty
+        best = max(candidates, key=score_cand)
+    else:
+        best = max(candidates, key=lambda c: c[0])
+
+    return {"x_px": best[2], "y_px": best[3], "visible": True, "conf": round(best[0], 3)}
 
 
 def _run_tracknetv3_sequence(
@@ -141,6 +173,7 @@ def _run_tracknetv3_sequence(
 
     raw_out: List[Dict[str, Any]] = []
     seq_len = 8
+    prev_xy: Optional[Tuple[float, float]] = None
     with torch.no_grad():
         for start in range(0, n, seq_len):
             chunk = frames_rgb_resized[start : start + seq_len]
@@ -154,9 +187,13 @@ def _run_tracknetv3_sequence(
             preds_np = model(inp_t).detach().cpu().numpy()[0]  # (8, 288, 512)
 
             for k in range(actual_len):
-                det = _extract_heatmap_peak(preds_np[k], orig_w, orig_h)
+                det = _extract_heatmap_peak(preds_np[k], orig_w, orig_h, prev_xy=prev_xy)
                 det["i"] = start + k
                 raw_out.append(det)
+                if det["visible"] and det["x_px"] is not None:
+                    prev_xy = (det["x_px"], det["y_px"])
+                else:
+                    prev_xy = None
             if progress_cb is not None:
                 progress_cb(min(n, start + actual_len), n)
     return raw_out
@@ -165,8 +202,8 @@ def _run_tracknetv3_sequence(
 def clean_shuttle_trajectory(
     raw_frames: List[Dict[str, Any]],
     fps: float = 30.0,
-    max_step_px: float = 85.0,
-    max_gap_sec: float = 0.3,
+    max_step_px: float = 140.0,
+    max_gap_sec: float = 0.35,
 ) -> List[Dict[str, Any]]:
     cleaned = [dict(f) for f in raw_frames]
     n = len(cleaned)
@@ -181,7 +218,7 @@ def clean_shuttle_trajectory(
             d_prev = math.hypot(cur["x_px"] - prev_f["x_px"], cur["y_px"] - prev_f["y_px"])
             d_next = math.hypot(next_f["x_px"] - cur["x_px"], next_f["y_px"] - cur["y_px"])
             d_bridge = math.hypot(next_f["x_px"] - prev_f["x_px"], next_f["y_px"] - prev_f["y_px"])
-            if d_prev > max_step_px and d_next > max_step_px and d_bridge <= max_step_px * 2:
+            if d_prev > max_step_px and d_next > max_step_px and d_bridge <= max_step_px * 1.5:
                 cleaned[i] = {"i": cur.get("i", i), "x_px": None, "y_px": None, "visible": False, "conf": 0.0}
 
     max_gap_frames = int(round(max_gap_sec * fps))
@@ -204,25 +241,29 @@ def clean_shuttle_trajectory(
                         "conf": 0.55,
                     }
 
-    vx, vy = 0.0, 0.0
-    for i in range(1, n):
-        if cleaned[i]["visible"] and cleaned[i - 1]["visible"]:
+    for i in range(1, n - 1):
+        if cleaned[i]["visible"] and cleaned[i - 1]["visible"] and cleaned[i + 1]["visible"]:
             px, py = cleaned[i - 1]["x_px"], cleaned[i - 1]["y_px"]
-            pred_x, pred_y = px + vx, py + vy
-            obs_x, obs_y = cleaned[i]["x_px"], cleaned[i]["y_px"]
-            kx = 0.75 * obs_x + 0.25 * pred_x
-            ky = 0.75 * obs_y + 0.25 * pred_y
-            dx, dy = kx - px, ky - py
-            step = math.hypot(dx, dy)
+            cx, cy = cleaned[i]["x_px"], cleaned[i]["y_px"]
+            nx, ny = cleaned[i + 1]["x_px"], cleaned[i + 1]["y_px"]
+            v1x, v1y = cx - px, cy - py
+            v2x, v2y = nx - cx, ny - cy
+            dot = v1x * v2x + v1y * v2y
+            if dot > 0:
+                cleaned[i]["x_px"] = round(0.18 * px + 0.64 * cx + 0.18 * nx, 2)
+                cleaned[i]["y_px"] = round(0.18 * py + 0.64 * cy + 0.18 * ny, 2)
+        elif cleaned[i]["visible"] and cleaned[i - 1]["visible"]:
+            px, py = cleaned[i - 1]["x_px"], cleaned[i - 1]["y_px"]
+            cx, cy = cleaned[i]["x_px"], cleaned[i]["y_px"]
+            step = math.hypot(cx - px, cy - py)
             if step > max_step_px:
-                scale = max_step_px / step
-                dx *= scale
-                dy *= scale
-            cleaned[i]["x_px"] = round(px + dx, 2)
-            cleaned[i]["y_px"] = round(py + dy, 2)
-            vx, vy = 0.5 * vx + 0.5 * dx, 0.5 * vy + 0.5 * dy
-        else:
-            vx, vy = 0.0, 0.0
+                cleaned[i] = {
+                    "i": cleaned[i].get("i", i),
+                    "x_px": None,
+                    "y_px": None,
+                    "visible": False,
+                    "conf": 0.0,
+                }
 
     return cleaned
 
@@ -235,6 +276,7 @@ def track_shuttle_in_video(
     weights_dir: Optional[pathlib.Path] = None,
     max_frames: Optional[int] = None,
     progress_cb: Optional[Callable[[int, int], None]] = None,
+    start_frame: int = 0,
 ) -> Dict[str, Any]:
     if detector_fn is None:
         require_tracknet_weights(weights_dir)
@@ -243,6 +285,8 @@ def track_shuttle_in_video(
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     vw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     vh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    if start_frame > 0:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
 
     raw_frames: List[Dict[str, Any]] = []
     frames_bgr: List[np.ndarray] = []
@@ -251,7 +295,8 @@ def track_shuttle_in_video(
     idx = 0
 
     limit_frames = max_frames if (max_frames is not None and max_frames > 0) else float("inf")
-    target_shuttle_n = int(limit_frames) if limit_frames != float("inf") else int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 300)
+    avail = max(1, int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 300) - max(0, start_frame))
+    target_shuttle_n = min(int(limit_frames), avail) if limit_frames != float("inf") else avail
     target_shuttle_n = max(1, target_shuttle_n)
 
     while idx < limit_frames:
@@ -267,7 +312,7 @@ def track_shuttle_in_video(
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             resized_rgb.append(cv2.resize(rgb, (TRACKNET_W, TRACKNET_H), interpolation=cv2.INTER_AREA))
             if idx % 30 == 0:
-                print(f"STATUS:Tiền xử lý khung hình [TrackNetV3]: Khung hình {idx}/{target_shuttle_n}...", flush=True)
+                print(f"STATUS:Đang chuẩn bị dữ liệu đường cầu: khung {idx}/{target_shuttle_n}...", flush=True)
         if debug_video_path is not None:
             frames_bgr.append(frame)
         idx += 1

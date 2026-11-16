@@ -15,6 +15,13 @@ energy:
   dist_decay_per_m: 1.2
   shot_decay: 0.8
 
+# Calo ước tính (chưa biết cân nặng thật, xem docs/OPEN_QUESTIONS.md)
+# kcal = body_weight_kg * (rest_kcal_per_kg_h * giờ + move_kcal_per_kg_km * km)
+calories:
+  body_weight_kg: 65
+  rest_kcal_per_kg_h: 1.0
+  move_kcal_per_kg_km: 1.0
+
 hud:
   foot_ring_radius_m: 0.45
   shuttle_trail_frames: 8

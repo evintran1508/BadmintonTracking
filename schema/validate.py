@@ -12,6 +12,7 @@ export interface VideoMeta {
   duration_sec: number;
   width: number;
   height: number;
+  start_frame?: number;
 }
 
 export interface CourtDims {
@@ -47,6 +48,8 @@ export interface Rally {
   shot_count: number;
   winner_team?: "A" | "B" | null;
   score_after?: [number, number] | null;
+  end_reason?: "winner" | "unforced_error" | "forced_error" | "unknown" | null;
+  set_number?: number | null;
 }
 
 export interface Shot {
@@ -54,11 +57,12 @@ export interface Shot {
   rally_id: number;
   frame: number;
   player_id: string;
-  shot_type?: "Smash" | "Clear" | "Drop" | "Drive" | "Serve" | "Lift" | null;
+  shot_type?: "Smash" | "Clear" | "Drop" | "Drive" | "Serve" | "Lift" | "Net" | null;
   speed_kmh: number | null;
   speed_confidence: number;
   from_court_m: [number, number];
   to_court_m: [number, number];
+  is_attack?: boolean | null;
 }
 
 export interface ShuttleFrame {
@@ -76,6 +80,7 @@ export interface PlayerFrame {
   dist_cum_m: number;
   energy: number;
   conf: number;
+  kcal_cum?: number | null;
 }
 
 export interface FrameRecord {
@@ -96,6 +101,7 @@ export interface PlayerSummary {
   avg_speed_mps: number;
   max_speed_mps: number;
   zones_pct: ZonesPct;
+  kcal_total?: number | null;
 }
 
 export interface MatchDocument {

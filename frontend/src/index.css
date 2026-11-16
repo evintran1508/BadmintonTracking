@@ -1,0 +1,68 @@
+@import "tailwindcss";
+
+:root {
+  --bg-canvas: #F7FAFC;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #F1F5F9;
+  --border-default: #E2E8F0;
+  --brand-emerald: #10B981;
+  --brand-emerald-dark: #059669;
+  --accent-orange: #F97316;
+  --team-a: #2563EB;
+  --team-b: #EC4899;
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+}
+
+body {
+  font-family: "Be Vietnam Pro", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  margin: 0;
+}
+
+.font-num {
+  font-family: "Barlow Condensed", "Be Vietnam Pro", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes pulse-ready {
+  0%, 100% {
+    box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.35), 0 4px 12px rgba(16, 185, 129, 0.15);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.55), 0 6px 18px rgba(16, 185, 129, 0.30);
+  }
+}
+
+.highlight-ready {
+  animation: pulse-ready 2s infinite ease-in-out;
+}
+
+@page {
+  size: A4;
+  margin: 12mm;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .print-page-break {
+    break-before: page;
+    page-break-before: always;
+  }
+}

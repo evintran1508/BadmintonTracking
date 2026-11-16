@@ -61,6 +61,7 @@ def generate_mock_dict(seed: int = 42) -> Dict[str, Any]:
     shot_frames = [24, 58, 92, 126, 160, 194, 228, 262, 296, 330, 364, 398]
     shot_Order = ["p2", "p3", "p1", "p4", "p2", "p4", "p1", "p3", "p2", "p3", "p1", "p4"]
     shot_speeds = [214.0, 86.0, 24.0, 91.0, 57.0, 49.0, 30.0, 86.0, 59.0, 51.0, 112.0, 95.0]
+    shot_types = ["Serve", "Drive", "Net", "Drive", "Drop", "Lift", "Net", "Drive", "Clear", "Drop", "Smash", "Drive"]
 
     # Simulate smooth player positions per frame
     pos_history: Dict[str, List[Tuple[float, float]]] = {p["id"]: [] for p in players_meta}
@@ -89,6 +90,7 @@ def generate_mock_dict(seed: int = 42) -> Dict[str, Any]:
                 "rally_id": 1,
                 "frame": f_num,
                 "player_id": pid,
+                "shot_type": shot_types[s_idx],
                 "speed_kmh": shot_speeds[s_idx],
                 "speed_confidence": round(0.75 + 0.2 * ((s_idx % 3) / 2), 2),
                 "from_court_m": [round(fx, 2), round(fy, 2)],
@@ -96,9 +98,12 @@ def generate_mock_dict(seed: int = 42) -> Dict[str, Any]:
             }
         )
 
-    rallies = [{"id": 1, "start_frame": 20, "end_frame": 430, "shot_count": 12}]
+    rallies = [{"id": 1, "start_frame": 20, "end_frame": 430, "shot_count": 12, "winner_team": "A", "score_after": [1, 0]}]
 
     dist_cum = {p["id"]: 0.0 for p in players_meta}
+    kcal_cum = {p["id"]: 0.0 for p in players_meta}
+    # Same calorie model as ai_core.metrics (config/metrics.yaml defaults: 65 kg, 1.0 / 1.0)
+    kcal_rest_per_frame = 65.0 * 1.0 / (3600.0 * fps)
     energy_cur = {p["id"]: 96.0 for p in players_meta}
     speeds_log: Dict[str, List[float]] = {p["id"]: [] for p in players_meta}
     zone_counts: Dict[str, Dict[str, int]] = {
@@ -145,6 +150,7 @@ def generate_mock_dict(seed: int = 42) -> Dict[str, Any]:
                 step_m = 0.0
             spd = round(min(9.5, step_m * fps), 2)
             dist_cum[pid] = round(dist_cum[pid] + step_m, 3)
+            kcal_cum[pid] += kcal_rest_per_frame + 65.0 * 1.0 * (step_m / 1000.0)
             shot_penalty = 0.8 if (i in shot_at_frame and shot_at_frame[i]["player_id"] == pid) else 0.0
             energy_cur[pid] = round(max(0.0, energy_cur[pid] - step_m * 1.15 - shot_penalty), 1)
             speeds_log[pid].append(spd)
@@ -175,6 +181,7 @@ def generate_mock_dict(seed: int = 42) -> Dict[str, Any]:
                 "dist_cum_m": round(dist_cum[pid], 2),
                 "energy": energy_cur[pid],
                 "conf": 0.94,
+                "kcal_cum": round(kcal_cum[pid], 3),
             }
 
         frames.append({"i": i, "t": t, "shuttle": shuttle, "players": frame_players})
@@ -187,6 +194,7 @@ def generate_mock_dict(seed: int = 42) -> Dict[str, Any]:
             "total_distance_m": round(dist_cum[pid], 2),
             "avg_speed_mps": round(sum(speeds_log[pid]) / len(speeds_log[pid]), 2),
             "max_speed_mps": round(max(speeds_log[pid]), 2),
+            "kcal_total": round(kcal_cum[pid], 2),
             "zones_pct": {
                 "front": round(100.0 * zc["front"] / total_frames, 1),
                 "mid": round(100.0 * zc["mid"] / total_frames, 1),
@@ -281,10 +289,15 @@ def generate_mock_video(data: Dict[str, Any], out_path: pathlib.Path) -> None:
 
 
 def main() -> None:
+    import sys
+
     root = pathlib.Path(__file__).resolve().parent.parent
     out = root / "fixtures" / "mock_match.json"
     data = generate_mock_dict(seed=42)
     out.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    if "--json-only" in sys.argv:
+        print(f"Generated {out} ({len(data['frames'])} frames, {len(data['shots'])} shots)")
+        return
     vid_out = root / "fixtures" / "mock_video.webm"
     generate_mock_video(data, vid_out)
     print(f"Generated {out} and {vid_out} ({len(data['frames'])} frames, {len(data['shots'])} shots)")

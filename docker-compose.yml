@@ -1,0 +1,22 @@
+services:
+  badminton-studio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: badminton-tracking:latest
+    container_name: badminton-studio
+    restart: unless-stopped
+    ports:
+      - "${HOST_PORT:-3001}:3000"
+      - "8000:8000"
+    environment:
+      - PORT=3000
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./out:/app/out
+      - ./weights:/app/weights
+      - ./fixtures:/app/fixtures
+      - ./frontend/public:/app/frontend/public
+      - ./frontend/server.mjs:/app/frontend/server.mjs
+      - ./ai_core:/app/ai_core
+

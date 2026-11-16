@@ -26,7 +26,7 @@ AI xuất một file JSON theo schema/match.schema.json; web chỉ đọc file �
 
 ## Cấu trúc
 ai_core/ (court, players, shuttle, shots, metrics, pipeline)
-backend/ (FastAPI, SQLite, worker)
-frontend/ là JS thuần + server.mjs. Tách app.js thành module.
+backend/ (FastAPI, SQLite sessions/jobs/compare/PDF, worker)
+frontend/ đã nâng cấp từ JS thuần sang React + Vite + TypeScript + Tailwind (xem docs/ADR-0001-react-web-app.md) + server.mjs.
 fixtures/reference/ = video mẫu + 12 ảnh tham chiếu; fixtures/reference_hud.json = số liệu đọc từ video mẫu.
 schema/  config/  fixtures/  eval/  docs/

@@ -236,6 +236,19 @@
           "minimum": 0.0,
           "title": "Conf",
           "type": "number"
+        },
+        "kcal_cum": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kcal Cum"
         }
       },
       "required": [
@@ -298,6 +311,19 @@
         },
         "zones_pct": {
           "$ref": "#/$defs/ZonesPct"
+        },
+        "kcal_total": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kcal Total"
         }
       },
       "required": [
@@ -367,6 +393,37 @@
           ],
           "default": null,
           "title": "Score After"
+        },
+        "end_reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "winner",
+                "unforced_error",
+                "forced_error",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End Reason"
+        },
+        "set_number": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Set Number"
         }
       },
       "required": [
@@ -407,7 +464,8 @@
                 "Drop",
                 "Drive",
                 "Serve",
-                "Lift"
+                "Lift",
+                "Net"
               ],
               "type": "string"
             },
@@ -463,6 +521,18 @@
           ],
           "title": "To Court M",
           "type": "array"
+        },
+        "is_attack": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Is Attack"
         }
       },
       "required": [
@@ -547,6 +617,19 @@
           "exclusiveMinimum": 0,
           "title": "Height",
           "type": "integer"
+        },
+        "start_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 0,
+          "title": "Start Frame"
         }
       },
       "required": [

@@ -16,5 +16,13 @@ if "%1"=="weights" (
     python -m scripts.download_weights
     exit /b !ERRORLEVEL!
 )
+if "%1"=="start" (
+    call start.bat
+    exit /b 0
+)
+if "%1"=="docker" (
+    docker compose up --build
+    exit /b !ERRORLEVEL!
+)
 echo Unknown target: %1
 exit /b 1

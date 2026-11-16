@@ -112,6 +112,14 @@ class TestSchemaValidation(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("energy", res.stderr + res.stdout)
 
+    def test_decreasing_kcal_cum_fails(self):
+        bad = copy.deepcopy(VALID_SAMPLE)
+        bad["frames"][0]["players"]["p1"]["kcal_cum"] = 1.5
+        bad["frames"][1]["players"]["p1"]["kcal_cum"] = 1.0
+        res = self._run_cli(bad)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("kcal_cum", res.stderr + res.stdout)
+
     def test_generated_artifacts_exist(self):
         root = pathlib.Path(__file__).resolve().parent.parent
         self.assertTrue((root / "schema" / "match.schema.json").exists())

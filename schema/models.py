@@ -9,6 +9,7 @@ class VideoMeta(BaseModel):
     duration_sec: float = Field(gt=0)
     width: int = Field(gt=0)
     height: int = Field(gt=0)
+    start_frame: Optional[int] = Field(default=0, ge=0)
 
 
 class CourtDims(BaseModel):
@@ -44,6 +45,8 @@ class Rally(BaseModel):
     shot_count: int = Field(ge=0)
     winner_team: Optional[Literal["A", "B"]] = None
     score_after: Optional[Tuple[int, int]] = None
+    end_reason: Optional[Literal["winner", "unforced_error", "forced_error", "unknown"]] = None
+    set_number: Optional[int] = Field(default=None, ge=1)
 
 
 class Shot(BaseModel):
@@ -51,11 +54,12 @@ class Shot(BaseModel):
     rally_id: int
     frame: int = Field(ge=0)
     player_id: str
-    shot_type: Optional[Literal["Smash", "Clear", "Drop", "Drive", "Serve", "Lift"]] = None
+    shot_type: Optional[Literal["Smash", "Clear", "Drop", "Drive", "Serve", "Lift", "Net"]] = None
     speed_kmh: Optional[float] = None
     speed_confidence: float = Field(ge=0.0, le=1.0)
     from_court_m: Tuple[float, float]
     to_court_m: Tuple[float, float]
+    is_attack: Optional[bool] = None
 
 
 class ShuttleFrame(BaseModel):
@@ -73,6 +77,7 @@ class PlayerFrame(BaseModel):
     dist_cum_m: float = Field(ge=0.0)
     energy: float = Field(ge=0.0, le=100.0)
     conf: float = Field(ge=0.0, le=1.0)
+    kcal_cum: Optional[float] = Field(default=None, ge=0.0)
 
 
 class FrameRecord(BaseModel):
@@ -93,6 +98,7 @@ class PlayerSummary(BaseModel):
     avg_speed_mps: float = Field(ge=0.0)
     max_speed_mps: float = Field(ge=0.0)
     zones_pct: ZonesPct
+    kcal_total: Optional[float] = Field(default=None, ge=0.0)
 
 
 class MatchDocument(BaseModel):
@@ -112,10 +118,18 @@ class MatchDocument(BaseModel):
             raise ValueError(f"Expected {self.video.total_frames} frames, got {len(self.frames)}")
         prev_dist: Dict[str, float] = {}
         prev_energy: Dict[str, float] = {}
+        prev_kcal: Dict[str, float] = {}
         for idx, frame in enumerate(self.frames):
             if frame.i != idx:
                 raise ValueError(f"Frame index mismatch at pos {idx}: got i={frame.i}")
             for pid, pf in frame.players.items():
+                if pf.kcal_cum is not None:
+                    if pid in prev_kcal and pf.kcal_cum < prev_kcal[pid] - 1e-6:
+                        raise ValueError(
+                            f"kcal_cum decreased for player {pid} at frame {frame.i}: "
+                            f"{pf.kcal_cum} < {prev_kcal[pid]}"
+                        )
+                    prev_kcal[pid] = pf.kcal_cum
                 if pid in prev_dist and pf.dist_cum_m < prev_dist[pid] - 1e-6:
                     raise ValueError(
                         f"dist_cum_m decreased for player {pid} at frame {frame.i}: "

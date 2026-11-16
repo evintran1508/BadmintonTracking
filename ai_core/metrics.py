@@ -6,7 +6,7 @@ import pathlib
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
-from scipy.signal import savgol_filter
+from scipy.signal import medfilt, savgol_filter
 import yaml
 from ai_core.players import track_players_in_video
 
@@ -20,7 +20,7 @@ def load_metrics_config() -> Dict[str, Any]:
 def _smooth_trajectory(
     pts: List[Optional[Tuple[float, float]]],
     fps: float,
-    max_speed_mps: float = 10.0,
+    max_speed_mps: float = 6.8,
 ) -> List[Optional[Tuple[float, float]]]:
     n = len(pts)
     if n == 0:
@@ -36,7 +36,13 @@ def _smooth_trajectory(
         valid = ~np.isnan(arr)
         arr[~valid] = np.interp(idx[~valid], idx[valid], arr[valid])
 
-    # Clamp physical impossible single-frame jump noise (max sprinting speed)
+    # 1. Reject multi-frame YOLO ankle/bbox switching spikes via median filter (~0.32s window)
+    med_k = min(max(5, int(round(fps * 0.32)) | 1), n if n % 2 == 1 else max(1, n - 1))
+    if med_k >= 5:
+        xs = medfilt(xs, kernel_size=med_k)
+        ys = medfilt(ys, kernel_size=med_k)
+
+    # 2. Clamp physical impossible single-frame jump noise
     max_step = max_speed_mps / fps
     for i in range(1, n):
         dx = xs[i] - xs[i - 1]
@@ -47,12 +53,37 @@ def _smooth_trajectory(
             xs[i] = xs[i - 1] + dx * scale
             ys[i] = ys[i - 1] + dy * scale
 
-    win = min(7, n if n % 2 == 1 else n - 1)
+    # 3. Savitzky-Golay polynomial smoothing (~0.45s window)
+    target_win = max(7, int(round(fps * 0.45)) | 1)
+    win = min(target_win, n if n % 2 == 1 else n - 1)
     if win >= 5:
         xs = savgol_filter(xs, window_length=win, polyorder=2, mode="interp")
         ys = savgol_filter(ys, window_length=win, polyorder=2, mode="interp")
 
-    return [(round(float(xs[i]), 4), round(float(ys[i]), 4)) for i in range(n)]
+    # 4. Suppress in-place stance sway (< 0.28m net displacement over ~0.4s window) & enforce max_step
+    w_half = max(3, int(round(fps * 0.20)))
+    out_x = xs.copy()
+    out_y = ys.copy()
+    for i in range(1, n):
+        i0 = max(0, i - w_half)
+        i1 = min(n - 1, i + w_half)
+        net_disp = math.hypot(xs[i1] - xs[i0], ys[i1] - ys[i0])
+        if net_disp < 0.28:
+            out_x[i] = out_x[i - 1]
+            out_y[i] = out_y[i - 1]
+            continue
+        dx = out_x[i] - out_x[i - 1]
+        dy = out_y[i] - out_y[i - 1]
+        step = math.hypot(dx, dy)
+        if step < (0.30 / fps):
+            out_x[i] = out_x[i - 1]
+            out_y[i] = out_y[i - 1]
+        elif step > max_step:
+            scale = max_step / step
+            out_x[i] = out_x[i - 1] + dx * scale
+            out_y[i] = out_y[i - 1] + dy * scale
+
+    return [(round(float(out_x[i]), 4), round(float(out_y[i]), 4)) for i in range(n)]
 
 
 def compute_player_metrics(
@@ -68,14 +99,20 @@ def compute_player_metrics(
     e_min = float(cfg["energy"]["min"])
     dist_decay = float(cfg["energy"]["dist_decay_per_m"])
     shot_decay = float(cfg["energy"]["shot_decay"])
+    cal_cfg = cfg["calories"]
+    weight_kg = float(cal_cfg["body_weight_kg"])
+    rest_k = float(cal_cfg["rest_kcal_per_kg_h"])
+    move_k = float(cal_cfg["move_kcal_per_kg_km"])
+    kcal_per_frame_rest = weight_kg * rest_k / (3600.0 * fps)
 
     total_frames = len(next(iter(raw_trajectories_m.values()))) if raw_trajectories_m else 0
     frames_out: List[Dict[str, Dict[str, Any]]] = [{} for _ in range(total_frames)]
     summary: Dict[str, Dict[str, Any]] = {}
 
     for pid, raw_pts in raw_trajectories_m.items():
-        smoothed = _smooth_trajectory(raw_pts, fps=fps, max_speed_mps=10.0)
+        smoothed = _smooth_trajectory(raw_pts, fps=fps, max_speed_mps=6.8)
         dist_cum = 0.0
+        kcal = 0.0
         energy = e_init
         speeds: List[float] = []
         zones = {"front": 0, "mid": 0, "back": 0}
@@ -88,6 +125,7 @@ def compute_player_metrics(
                     "speed_mps": 0.0,
                     "dist_cum_m": round(dist_cum, 2),
                     "energy": energy,
+                    "kcal_cum": None,
                 }
                 continue
             xm, ym = pt
@@ -96,8 +134,14 @@ def compute_player_metrics(
                 step_m = math.hypot(xm - px_m, ym - py_m)
             else:
                 step_m = 0.0
-            spd = round(step_m * fps, 2)
+            w_spd = max(1, min(i, int(round(fps * 0.20))))
+            if i > 0 and smoothed[i - w_spd] is not None:
+                sx0, sy0 = smoothed[i - w_spd]
+                spd = round(math.hypot(xm - sx0, ym - sy0) * fps / w_spd, 2)
+            else:
+                spd = round(step_m * fps, 2)
             dist_cum = round(dist_cum + step_m, 4)
+            kcal += kcal_per_frame_rest + weight_kg * move_k * (step_m / 1000.0)
             s_pen = shot_decay if i in p_shots else 0.0
             energy = round(max(e_min, energy - step_m * dist_decay - s_pen), 2)
             speeds.append(spd)
@@ -115,6 +159,7 @@ def compute_player_metrics(
                 "speed_mps": spd,
                 "dist_cum_m": round(dist_cum, 2),
                 "energy": energy,
+                "kcal_cum": round(kcal, 3),
             }
 
         denom = max(1, total_frames)
@@ -122,6 +167,7 @@ def compute_player_metrics(
             "total_distance_m": round(dist_cum, 2),
             "avg_speed_mps": round(sum(speeds) / denom, 2),
             "max_speed_mps": round(max(speeds) if speeds else 0.0, 2),
+            "kcal_total": round(kcal, 2),
             "zones_pct": {
                 "front": round(100.0 * zones["front"] / denom, 1),
                 "mid": round(100.0 * zones["mid"] / denom, 1),

@@ -1,15 +1,18 @@
 from __future__ import annotations
+import contextlib
 import json
 import pathlib
 import sqlite3
 import threading
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterator, Optional
 import cv2
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from ai_core.pipeline import run_pipeline
 from ai_core.video_norm import normalize_video_h264
+from backend.pdf_export import export_session_pdf
+from backend.sessions import SessionStore
 
 MAX_UPLOAD_MB = 300.0
 MAX_DURATION_SEC = 120.0
@@ -27,26 +30,31 @@ def create_app(
     base_dir = storage_dir or (root / "out" / "storage")
     base_dir.mkdir(parents=True, exist_ok=True)
     db_path = base_dir / "jobs.sqlite"
+    session_store = SessionStore(base_dir)
 
-    def _db() -> sqlite3.Connection:
+    @contextlib.contextmanager
+    def _db() -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(db_path))
         conn.row_factory = sqlite3.Row
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS jobs (
-                job_id TEXT PRIMARY KEY,
-                status TEXT NOT NULL,
-                progress_pct INTEGER NOT NULL DEFAULT 0,
-                error_message TEXT DEFAULT '',
-                video_path TEXT NOT NULL,
-                browser_video_path TEXT NOT NULL,
-                calib_json TEXT NOT NULL,
-                match_json_path TEXT NOT NULL
+        try:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS jobs (
+                    job_id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    progress_pct INTEGER NOT NULL DEFAULT 0,
+                    error_message TEXT DEFAULT '',
+                    video_path TEXT NOT NULL,
+                    browser_video_path TEXT NOT NULL,
+                    calib_json TEXT NOT NULL,
+                    match_json_path TEXT NOT NULL
+                )
+                """
             )
-            """
-        )
-        conn.commit()
-        return conn
+            conn.commit()
+            yield conn
+        finally:
+            conn.close()
 
     def _get_job(job_id: str) -> Dict[str, Any]:
         with _db() as conn:
@@ -79,6 +87,13 @@ def create_app(
             doc = pipeline_fn(in_vid, calib_data, match_id=job_id, progress_cb=on_prog)
             match_out = pathlib.Path(job["match_json_path"])
             match_out.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            session_store.save_session(
+                doc,
+                session_id=job_id,
+                video_path=in_vid,
+                browser_video_path=browser_vid,
+                match_json_path=match_out,
+            )
             _update_job(job_id, status="COMPLETED", progress_pct=100)
         except Exception as exc:
             _update_job(job_id, status="FAILED", error_message=f"Lỗi xử lý video: {exc}")
@@ -178,7 +193,122 @@ def create_app(
         with _db() as conn:
             conn.execute("DELETE FROM jobs WHERE job_id = ?", (job_id,))
             conn.commit()
+        try:
+            session_store.delete_session(job_id)
+        except KeyError:
+            pass
         return {"deleted": job_id}
+
+    @app.get("/api/sessions")
+    def list_sessions(
+        mode: Optional[str] = Query(default=None),
+        q: Optional[str] = Query(default=None),
+    ) -> Dict[str, Any]:
+        return {"sessions": session_store.list_sessions(mode=mode, query=q)}
+
+    @app.post("/api/sessions")
+    def save_session(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+        match_doc = payload.get("match")
+        if not isinstance(match_doc, dict):
+            raise HTTPException(status_code=422, detail="Thiếu dữ liệu match hợp lệ")
+        vpath = pathlib.Path(payload["video_path"]) if payload.get("video_path") else None
+        bvpath = pathlib.Path(payload["browser_video_path"]) if payload.get("browser_video_path") else None
+        return session_store.save_session(
+            match_doc,
+            title=payload.get("title"),
+            notes=payload.get("notes") or "",
+            played_at=payload.get("played_at"),
+            session_id=payload.get("session_id"),
+            video_path=vpath,
+            browser_video_path=bvpath,
+        )
+
+    @app.get("/api/sessions/compare")
+    def compare_sessions(ids: str = Query(...)) -> Dict[str, Any]:
+        id_list = [x.strip() for x in ids.split(",") if x.strip()]
+        if len(id_list) < 2:
+            raise HTTPException(status_code=422, detail="Cần chọn ít nhất 2 buổi để so sánh")
+        try:
+            return session_store.compare_sessions(id_list)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/sessions/{session_id}")
+    def get_session(session_id: str) -> Dict[str, Any]:
+        try:
+            return session_store.get_session(session_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/sessions/{session_id}/match")
+    def get_session_match(session_id: str) -> Dict[str, Any]:
+        try:
+            return session_store.get_session_match(session_id)
+        except (KeyError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/sessions/{session_id}/video")
+    def get_session_video(session_id: str) -> FileResponse:
+        row = session_store.get_raw_row(session_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="Session not found")
+        for col in ("browser_video_path", "video_path"):
+            p_str = row[col]
+            if p_str and pathlib.Path(p_str).exists():
+                vpath = pathlib.Path(p_str)
+                media_type = "video/webm" if vpath.suffix.lower() == ".webm" else "video/mp4"
+                return FileResponse(str(vpath), media_type=media_type)
+        raise HTTPException(status_code=404, detail="Video not found for session")
+
+    @app.patch("/api/sessions/{session_id}")
+    def patch_session(session_id: str, payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+        try:
+            return session_store.update_session_edits(session_id, payload)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.delete("/api/sessions/{session_id}")
+    def delete_session(session_id: str) -> Dict[str, Any]:
+        try:
+            res = session_store.delete_session(session_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        with _db() as conn:
+            conn.execute("DELETE FROM jobs WHERE job_id = ?", (session_id,))
+            conn.commit()
+        return res
+
+    def _build_pdf_for_session(session_id: str, frontend_url: Optional[str] = None) -> pathlib.Path:
+        row = session_store.get_raw_row(session_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="Session not found")
+        if row["pdf_path"] and pathlib.Path(row["pdf_path"]).exists():
+            return pathlib.Path(row["pdf_path"])
+        sess = session_store.get_session(session_id)
+        match_doc = session_store.get_session_match(session_id)
+        out_pdf = base_dir / session_id / "report.pdf"
+        try:
+            export_session_pdf(sess, match_doc, out_pdf, storage_dir=base_dir, frontend_url=frontend_url)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        session_store.set_pdf_path(session_id, out_pdf)
+        return out_pdf
+
+    @app.post("/api/sessions/{session_id}/report/pdf")
+    def generate_session_pdf(session_id: str, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
+        f_url = (payload or {}).get("frontend_url")
+        pdf_path = _build_pdf_for_session(session_id, frontend_url=f_url)
+        return {
+            "ok": True,
+            "session_id": session_id,
+            "pdf_url": f"/api/sessions/{session_id}/report.pdf",
+            "size_bytes": pdf_path.stat().st_size,
+        }
+
+    @app.get("/api/sessions/{session_id}/report.pdf")
+    def download_session_pdf(session_id: str) -> FileResponse:
+        pdf_path = _build_pdf_for_session(session_id)
+        return FileResponse(str(pdf_path), media_type="application/pdf", filename=f"{session_id}_report.pdf")
 
     return app
 

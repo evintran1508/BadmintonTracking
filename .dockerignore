@@ -1,0 +1,16 @@
+.git
+.github
+node_modules
+frontend/node_modules
+__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+out/*.mp4
+out/*.png
+out/storage
+tools
+.gemini
+.system_generated
+.user_uploaded
+

@@ -19,13 +19,9 @@ from ai_core.players import (
     assign_and_stitch_tracks,
     auto_init_players_from_detections,
     detect_players_yolo_frame,
-    is_inside_court_polygon,
-    px_to_court_m,
+    filter_court_player_detections,
     require_yolo_pose_model,
-    select_active_court_players,
     select_best_seed_frame_dets,
-    select_foot_point,
-    select_wrist_point,
 )
 from ai_core.shots import detect_shots_and_rallies
 from ai_core.shuttle import require_tracknet_weights, track_shuttle_in_video
@@ -42,6 +38,7 @@ def run_pipeline(
     player_detector_fn: Optional[Callable[[np.ndarray], List[Dict[str, Any]]]] = None,
     shuttle_detector_fn: Optional[Callable[..., Dict[str, Any]]] = None,
     weights_dir: Optional[pathlib.Path] = None,
+    start_frame: int = 0,
 ) -> Dict[str, Any]:
     # Fail immediately if real weights are missing (Rule 9: no silent fallback)
     yolo_model = None if player_detector_fn is not None else require_yolo_pose_model(weights_dir)
@@ -57,7 +54,7 @@ def run_pipeline(
         if msg:
             print(f"STATUS:{msg}", flush=True)
 
-    report_progress(10, "Đang nạp mô hình & hiệu chỉnh tọa độ sân...")
+    report_progress(10, "Đang chuẩn bị dữ liệu sân...")
     court_meta = calibrate_court(calib_data["calib_points"], mode=calib_data.get("mode", "doubles"))
     H = np.array(court_meta["homography_img_to_court"], dtype=np.float64).reshape(3, 3)
     H_inv = np.linalg.inv(H)
@@ -74,10 +71,16 @@ def run_pipeline(
     if vw <= 0 or vh <= 0:
         cap.release()
         raise ValueError("Invalid video dimensions")
+    safe_start = max(0, int(start_frame or 0))
+    if est_total > 0 and safe_start >= est_total:
+        safe_start = max(0, est_total - 1)
+    if safe_start > 0:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, safe_start)
 
     eff_stride = max(1, player_stride)
     limit_frames = max_frames if (max_frames is not None and max_frames > 0) else float("inf")
-    target_total = int(limit_frames) if limit_frames != float("inf") else (est_total if est_total > 0 else 300)
+    avail_frames = max(1, est_total - safe_start) if est_total > 0 else 300
+    target_total = min(int(limit_frames), avail_frames) if limit_frames != float("inf") else avail_frames
     target_total = max(1, target_total)
     raw_frames: List[List[Dict[str, Any]]] = []
     last_filtered: List[Dict[str, Any]] = []
@@ -93,27 +96,9 @@ def run_pipeline(
                 if player_detector_fn is not None
                 else detect_players_yolo_frame(frame, yolo_model)
             )
-            filtered: List[Dict[str, Any]] = []
-            for d in dets:
-                fx, fy, used_ankle = select_foot_point(d["bbox_px"], d.get("keypoints"))
-                wx, wy = select_wrist_point(d["bbox_px"], d.get("keypoints"))
-                cm = px_to_court_m(H, fx, fy)
-                if not is_inside_court_polygon(cm, dims_m):
-                    continue
-                filtered.append(
-                    {
-                        "raw_track_id": d["raw_track_id"],
-                        "bbox_px": [round(v, 1) for v in d["bbox_px"]],
-                        "foot_px": [fx, fy],
-                        "wrist_px": [wx, wy],
-                        "foot_court_m": [cm[0], cm[1]],
-                        "used_ankle": used_ankle,
-                        "conf": d["conf"],
-                    }
-                )
-            if len(filtered) > expected_count:
-                filtered = select_active_court_players(filtered, dims_m, mode=court_meta["mode"])
-            last_filtered = filtered
+            last_filtered = filter_court_player_detections(
+                dets, H, dims_m, vh, vw, mode=court_meta["mode"]
+            )
 
         cur_dets = [
             dict(item, conf=0.75 if idx % eff_stride != 0 else item["conf"])
@@ -123,7 +108,7 @@ def run_pipeline(
         idx += 1
         if idx % 15 == 0 or idx == target_total or idx == limit_frames:
             pct = min(55, 10 + int(45 * idx / target_total))
-            report_progress(pct, f"Bám người chơi [YOLO11n-Pose]: Khung hình {idx}/{target_total} ({pct}%)")
+            report_progress(pct, f"Đang nhận diện người chơi: khung {idx}/{target_total} ({pct}%)")
     cap.release()
 
     total_frames = idx
@@ -135,12 +120,12 @@ def run_pipeline(
         seed_dets = select_best_seed_frame_dets(raw_frames, mode=court_meta["mode"], dims_m=dims_m)
         initial_players = auto_init_players_from_detections(seed_dets, mode=court_meta["mode"], dims_m=dims_m)
 
-    report_progress(56, f"Khớp nối định danh người chơi ({total_frames} khung hình)...")
+    report_progress(56, f"Đang ghép nối vị trí người chơi ({total_frames} khung)...")
     assigned_per_frame, _switches = assign_and_stitch_tracks(raw_frames, initial_players, H)
 
     def shuttle_prog(done: int, tot: int) -> None:
         pct = min(94, 56 + int(38 * done / max(1, tot)))
-        report_progress(pct, f"Dò quỹ đạo cầu [TrackNetV3]: Khung hình {done}/{tot} ({pct}%)")
+        report_progress(pct, f"Đang theo dõi đường cầu: khung {done}/{tot} ({pct}%)")
 
     shuttle_res = track_shuttle_in_video(
         video_path,
@@ -149,10 +134,11 @@ def run_pipeline(
         weights_dir=weights_dir,
         max_frames=total_frames,
         progress_cb=shuttle_prog if progress_cb is not None else None,
+        start_frame=safe_start,
     )
     shuttle_frames = shuttle_res["frames"][:total_frames]
     player_frames_wrapped = [{"i": i, "players": assigned_per_frame[i]} for i in range(total_frames)]
-    report_progress(95, "Phân tích cú đánh & nhịp rally...")
+    report_progress(95, "Đang tổng hợp các pha cầu...")
     shots, rallies = detect_shots_and_rallies(shuttle_frames, player_frames_wrapped, H, fps=fps)
 
     shot_frames_by_player: Dict[str, List[int]] = {}
@@ -183,7 +169,7 @@ def run_pipeline(
             pm = frames_metrics[i].get(pid, {})
             raw_det = assigned_per_frame[i].get(pid)
             if raw_det and raw_det.get("foot_court_m") is not None:
-                xm, ym = raw_det["foot_court_m"]
+                xm, ym = pm.get("foot_court_m") or raw_det["foot_court_m"]
                 fx, fy = raw_det["foot_px"]
                 bbox = raw_det["bbox_px"]
                 conf = raw_det["conf"]
@@ -205,12 +191,13 @@ def run_pipeline(
                 "speed_mps": pm.get("speed_mps", 0.0),
                 "dist_cum_m": pm.get("dist_cum_m", 0.0),
                 "energy": pm.get("energy", 100.0),
+                "kcal_cum": pm.get("kcal_cum"),
                 "conf": conf,
             }
         frames_doc.append(
             {
                 "i": i,
-                "t": round(i / fps, 4),
+                "t": round((safe_start + i) / fps, 4),
                 "shuttle": {
                     "x_px": sf["x_px"],
                     "y_px": sf["y_px"],
@@ -221,6 +208,15 @@ def run_pipeline(
             }
         )
 
+    distinct_palette = ["#2563EB", "#F59E0B", "#EC4899", "#8B5CF6"]
+    players_meta = []
+    for p_idx, p in enumerate(initial_players):
+        # Ensure each player has a unique readable color even if caller supplied duplicate team colors
+        chosen_col = p.get("color")
+        if not chosen_col or any(prev["color"] == chosen_col for prev in players_meta):
+            chosen_col = distinct_palette[p_idx % len(distinct_palette)]
+        players_meta.append({"id": p["id"], "name": p["name"], "team": p["team"], "color": chosen_col})
+
     doc_dict = {
         "schema_version": "2.0",
         "match_id": match_id,
@@ -230,6 +226,7 @@ def run_pipeline(
             "duration_sec": round(total_frames / fps, 3),
             "width": vw,
             "height": vh,
+            "start_frame": safe_start,
         },
         "court": {
             "mode": court_meta["mode"],
@@ -238,17 +235,14 @@ def run_pipeline(
             "homography_img_to_court": court_meta["homography_img_to_court"],
             "reproj_error_m": court_meta["reproj_error_m"],
         },
-        "players": [
-            {"id": p["id"], "name": p["name"], "team": p["team"], "color": p.get("color", "#22d3ee")}
-            for p in initial_players
-        ],
+        "players": players_meta,
         "rallies": rallies,
         "shots": shots,
         "frames": frames_doc,
         "summary": summary,
     }
     MatchDocument.model_validate(doc_dict)
-    report_progress(100, f"Hoàn tất phân tích AI ({total_frames} khung hình, {len(shots)} cú đánh)")
+    report_progress(100, f"Hoàn tất phân tích ({total_frames} khung hình, {len(shots)} cú đánh)")
     return doc_dict
 
 
@@ -259,6 +253,7 @@ def main() -> int:
     parser.add_argument("--out", required=True)
     parser.add_argument("--player-stride", type=int, default=1)
     parser.add_argument("--max-frames", type=int, default=900)
+    parser.add_argument("--start-frame", type=int, default=0)
     parser.add_argument("--weights-dir", default=None)
     args = parser.parse_args()
 
@@ -272,6 +267,7 @@ def main() -> int:
             max_frames=args.max_frames,
             progress_cb=lambda pct: print(f"PROGRESS:{pct}", flush=True),
             weights_dir=wdir,
+            start_frame=args.start_frame,
         )
     except (FileNotFoundError, NotImplementedError) as exc:
         print(str(exc), file=sys.stderr)
