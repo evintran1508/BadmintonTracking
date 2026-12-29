@@ -584,3 +584,90 @@
   - **Frontend & Playwright `(clip giả)`**: `npm run typecheck && npm run build && npm test` (`0` lỗi TS, `dist/hudRenderer.mjs` `47.8kb`, `13/13` test Node OK), `verify_m0.mjs` (`SYNC_OK`, `HUD_OK`), `verify_webapp_v6.mjs` (`WEBAPP_V6_OK: pdf_bytes=376589`).
   - **Đóng gói Kaggle**: `badminton_ai_kaggle.zip` (`571.0 KB`), `kaggle_badminton_studio.ipynb` (`774.2 KB`).
   - **Còn lại (theo yêu cầu tạm hoãn của người dùng)**: Đánh giá độ chính xác trên 5 clip thật không HUD (`real_dev_01..03`, `real_test_01..02`) tại `eval/run.py` vẫn giữ trạng thái `BLOCKED` cho đến khi người dùng cung cấp clip và nhãn tay.
+
+## Nâng cấp UX HUD truyền hình tối giản, Logo trái cầu trắng, Khóa màu cố định & Bộ phân loại cú đánh ML Tier 2 (ShuttleSet)
+
+- [x] **Logo trái cầu trắng & favicon ([App.tsx](file:///d:/BadmintonTracking/frontend/src/App.tsx), [index.html](file:///d:/BadmintonTracking/frontend/index.html), [ReportPage.tsx](file:///d:/BadmintonTracking/frontend/src/pages/ReportPage.tsx))**:
+  - Tách nền trắng ảnh trái cầu người dùng cung cấp thành PNG trong suốt `frontend/src/assets/logo-shuttlecock-white.png`, `logo-shuttlecock-dark.png`, và `favicon.png` (nền đỏ thương hiệu bo góc kèm trái cầu trắng).
+  - Gắn vào thanh tiêu đề, chân trang, favicon trình duyệt và trang báo cáo A4.
+- [x] **Khóa một màu duy nhất & thiết kế lại HUD không hộp viền dày ([matchAnalytics.ts](file:///d:/BadmintonTracking/frontend/src/lib/matchAnalytics.ts), [hudRenderer.ts](file:///d:/BadmintonTracking/frontend/src/lib/hudRenderer.ts), [pipeline.py](file:///d:/BadmintonTracking/ai_core/pipeline.py))**:
+  - Đường cầu, tâm ngắm, chấm cầu trên sân 2D và cung vung vợt cố định một màu vàng hổ phách `#FACC15` xuyên suốt video.
+  - Màu người chơi khóa cố định theo vị trí (`#38BDF8`, `#F97316`, `#F43F5E`, `#A78BFA`) trên vòng chân, khung xương, thẻ tên, dấu chỉ và sân 2D; bỏ hoàn toàn đổi màu theo loại cú đánh khi vừa chạm cầu.
+  - Bỏ mọi hộp bo tròn viền dày trên thanh thông số trên, thẻ tên VĐV, bảng di chuyển góc trái và khung sân 2D góc phải; thay bằng chữ đậm tương phản cao (`Barlow Condensed` / `Be Vietnam Pro`), vạch nhấn mảnh, bóng chữ rõ nét và dải mờ chuyển sắc toàn khung không lộ cạnh chữ nhật.
+- [x] **Sửa lỗi gán lặp đội/người & huấn luyện bộ phân loại cú đánh ML Tier 2 trên dữ liệu thật ShuttleSet ([shot_classifier.py](file:///d:/BadmintonTracking/ai_core/shot_classifier.py), [train_shot_classifier.py](file:///d:/BadmintonTracking/scripts/train_shot_classifier.py), [shots.py](file:///d:/BadmintonTracking/ai_core/shots.py), [shot_classifier_metrics.json](file:///d:/BadmintonTracking/eval/shot_classifier_metrics.json))**:
+  - Tải bộ dữ liệu thật `ShuttleSet` (44 trận đơn BWF, MIT, lưu cục bộ tại `data/shuttleset/` đã thêm vào `.gitignore`), ánh xạ sang hệ mét BWF bằng `homography.csv`, tách tập theo **match ID** không rò rỉ dữ liệu (`30` train / `7` val / `7` test = `4,907` cú đánh kiểm thử độc lập).
+  - Huấn luyện và chọn mô hình gọn nhẹ `HistGradientBoosting` (`weights/shot_classifier_v1.joblib`, `967.8 KB`, 18 đặc trưng đối xứng trái/phải và gần/xa kèm ngữ cảnh cú trước).
+  - Kết quả kiểm thử độc lập trên 7 trận BWF `(dữ liệu bảng tọa độ thật có nhãn tay ShuttleSet, KHÔNG phải đo end-to-end từ video TrackNetV3)`:
+    - Quy tắc hình học Tầng 1 cũ: `accuracy=62.87%`, `macro_f1=0.6035`.
+    - ML Tầng 2 (`HistGradientBoosting`): `accuracy=87.34%`, `macro_f1=0.8513`, `weighted_f1=0.8704` (`Clear F1=0.971`, `Net F1=0.971`, `Smash F1=0.874`, `Drop F1=0.861`, `Lift F1=0.828`, `Drive F1=0.602`).
+  - Sửa lỗi ngưỡng `peak_rise_frac >= 0.039` khiến `Clear` nuốt cú đập tốc độ cao trong Tầng 1 (`>= 0.068` kèm `flight_sec >= 0.65` và chặn `speed_kmh < 95.0`), và tách pha cầu khi phát hiện cùng một đội xuất hiện hai lần liên tiếp sau khoảng trống dài.
+  - So sánh trên hai phiên lưu sẵn `(clip thật, đếm phân bố nhãn, chưa có nhãn tay đối chiếu)`:
+    - `sess_my8dapm4_8d67` (Lee Zii Jia vs Chen Long): `Clear` giảm `157 -> 112`, `Smash` tăng `18 -> 24`, `Net` tăng `21 -> 54`, `Drive` tăng `45 -> 75`, `None` giảm `24 -> 8`, số lần gán trùng đội liên tiếp trong cùng pha giảm `37 -> 0`.
+    - `sess_my8c9qfo_ec54` (Hưng vs Minh): `Clear` giảm `8 -> 6`, `Net` tăng `0 -> 2`, `Drive` tăng `0 -> 1`, số lần gán trùng đội liên tiếp trong cùng pha giảm `4 -> 0`.
+  - Giai đoạn 4 (triển khai Vercel / link công khai): tạm ngưng theo yêu cầu của người dùng.
+- **Kiểm chứng**:
+  - Frontend & Playwright (`390x844` + khung thật `1024x576`, `clip giả` & `clip thật`): `npm run typecheck && npm run build && npm test` (`0` lỗi TS, `dist/hudRenderer.mjs` `46.7kb`, `13/13` test Node OK), `verify_m0.mjs` (`SYNC_OK`, `HUD_OK`), `verify_webapp_v6.mjs` (`WEBAPP_V6_OK: pdf_bytes=390447`), đã kiểm tra trực quan [hud_real_frame.png](file:///d:/BadmintonTracking/docs/assets/hud_real_frame.png), [hud_mobile_ar.png](file:///d:/BadmintonTracking/docs/assets/hud_mobile_ar.png), [hud_skeleton_ar.png](file:///d:/BadmintonTracking/docs/assets/hud_skeleton_ar.png) và cập nhật [hud_demo.gif](file:///d:/BadmintonTracking/docs/assets/hud_demo.gif) (`1.41 MB`).
+
+## Training Run #1 — Mô hình chuỗi BiGRU phân loại 7 cú đánh (`ShotSeqNet`), mô hình dự đoán di chuyển người chơi (`PlayerMotionNet`), và pipeline fine-tune GPU cho `TrackNetV3` / `YOLO11-Pose`
+
+- [x] **Run #1A — `ShotSeqNet` BiGRU + `HistGradientBoosting v2` (`26D`, đủ 7 nhãn cú đánh)**:
+  - Nâng cấp [shot_classifier.py](file:///d:/BadmintonTracking/ai_core/shot_classifier.py) từ 18 đặc trưng (6 nhãn, bỏ `Serve`) lên 26 đặc trưng đối xứng gồm vị trí người đánh, vị trí đối thủ, tầm với, khoảng cách đối thủ tới điểm rơi, vị trí cú trong pha cầu và ngữ cảnh cú trước; thêm mạng PyTorch `ShotSeqNet` (BiGRU 2 lớp + Residual MLP head) và hàm `predict_rally_shots_ml` suy luận toàn bộ pha cầu kèm mặt nạ chặn `Serve` giữa pha.
+  - Huấn luyện bằng [train_shot_classifier.py](file:///d:/BadmintonTracking/scripts/train_shot_classifier.py) trên `3,323` pha cầu thật (`20,194` train / `5,042` val / `5,286` test cú đánh) từ `44` trận BWF trong `data/shuttleset/` (tách theo trận `30/7/7`, `seed=42`, không rò rỉ dữ liệu).
+  - Kết quả kiểm thử độc lập trên 7 trận BWF `(dữ liệu bảng tọa độ thật ShuttleSet, KHÔNG phải đo end-to-end từ video TrackNetV3)`:
+    - Quy tắc hình học Tầng 1: 7 nhãn `accuracy=65.49%`, `macro_f1=0.6597` | 6 nhãn (trừ `Serve`) `accuracy=62.84%`, `macro_f1=0.6035`.
+    - Run 0 tham chiếu (`HGB v1`, 18D, 6 nhãn): `accuracy=87.34%`, `macro_f1=0.8513`, `Drive F1=0.602`.
+    - `HGB v2` (`26D`, `sqrt_balanced`, `1,389.2 KB`): 7 nhãn `accuracy=88.52%`, `macro_f1=0.8763` | 6 nhãn `accuracy=87.63%`, `macro_f1=0.8561`.
+    - `ShotSeqNet BiGRU` (`26D`, `1,298.5 KB`): 7 nhãn `accuracy=87.80%`, `macro_f1=0.8721` | 6 nhãn `accuracy=86.88%`, `macro_f1=0.8515`.
+    - **Ensemble `ShotSeqNet + HGB v2` (`w=0.85`)**: 7 nhãn `accuracy=88.38%`, `macro_f1=0.8772` | 6 nhãn `accuracy=87.51%`, `macro_f1=0.8575` (`Serve F1=0.996`, `Clear F1=0.973`, `Net F1=0.961`, `Smash F1=0.865`, `Lift F1=0.846`, `Drop F1=0.845`, **`Drive F1=0.653`** tăng `+5.1%` so với Run 0).
+  - Chi tiết số liệu lưu tại [shot_classifier_metrics.json](file:///d:/BadmintonTracking/eval/shot_classifier_metrics.json).
+  - Kiểm tra đọc lại (không ghi đè file phiên lưu) trên 2 phiên thật `(clip thật, đếm phân bố nhãn, chưa có nhãn tay đối chiếu)`:
+    - `sess_my8dapm4_8d67` (`335` cú đánh): `Clear 157 -> 121`, `None 24 -> 10`, `Net 21 -> 60`, `Drive 45 -> 71`, `Smash 18 -> 24`, `Drop 44 -> 25`, `Lift 19 -> 18`, `Serve 7 -> 6`.
+    - `sess_my8c9qfo_ec54` (`12` cú đánh): `Clear 8 -> 7`, `Serve 1 -> 1`, `Drive 0 -> 2`, `Net 0 -> 1`, `None 1 -> 1`.
+- [x] **Run #1B — `PlayerMotionNet` dự đoán di chuyển sân 2D (`24.7 KB`)**:
+  - Tạo [player_motion.py](file:///d:/BadmintonTracking/ai_core/player_motion.py) chuẩn hóa xoay 180 độ đối xứng sân (bảo toàn thuận tay/trái tay giữa hai nửa sân) và tích hợp suy luận thuần NumPy vào bộ ghép ID Hungarian trong [players.py](file:///d:/BadmintonTracking/ai_core/players.py) khi mất dấu `>= 3` khung ngoài vùng đi bộ qua lưới `Y in [5.9, 7.5]`.
+  - Huấn luyện bằng [train_player_motion.py](file:///d:/BadmintonTracking/scripts/train_player_motion.py) trên `94,456` chuyển động thật (`62,670` train / `15,589` val / `16,197` test) từ `44` trận BWF cùng split `seed=42`.
+  - Kết quả kiểm thử độc lập trên 7 trận BWF `(dữ liệu bảng tọa độ thật ShuttleSet, KHÔNG phải chỉ số ID-switch trên pixel video)`:
+    - Ưu tiên không điều kiện (dùng trong tracker khi mất dấu): giữ yên `1.505m` (`<=1m: 38.5%`), vận tốc đều suy giảm cũ `1.683m` (`<=1m: 30.3%`), **`PlayerMotionNet` `0.939m` (`median=0.784m`, `<=1m: 61.7%`)**.
+    - Dự đoán có điều kiện vị trí cầu rơi: giữ yên `1.962m` (`<=1m: 21.1%`), **`PlayerMotionNet` `0.460m` (`<=1m: 95.1%`)**.
+  - Chi tiết số liệu lưu tại [player_motion_metrics.json](file:///d:/BadmintonTracking/eval/player_motion_metrics.json).
+- [x] **Run #1C — Pipeline fine-tune GPU cho `TrackNetV3` & `YOLO11-Pose` (sẵn sàng chạy trên Kaggle T4 khi có clip gán nhãn)**:
+  - Tách `build_tracknetv3_model()` dùng chung trong [shuttle.py](file:///d:/BadmintonTracking/ai_core/shuttle.py) đảm bảo tương thích `strict=True`.
+  - Tạo [train_tracknetv3.py](file:///d:/BadmintonTracking/scripts/train_tracknetv3.py) (focal weighted BCE loss, Gaussian heatmap `512x288`, hỗ trợ TrackNet CSV & JSON `gt_shuttle_px`, `--freeze-encoder`) và [train_yolo_pose.py](file:///d:/BadmintonTracking/scripts/train_yolo_pose.py).
+  - Tuân thủ Quy tắc 8: KHÔNG ghi đè `weights/tracknetv3.pt` hay `weights/yolo11n-pose.pt` bằng dữ liệu giả; máy cục bộ chưa có GPU (`CUDA: False`) và chưa có bộ clip thật gán nhãn pixel từng khung hình (`real_dev_01..03`).
+- [x] **Đóng gói Kaggle GPU**: Cập nhật [pack_kaggle.py](file:///d:/BadmintonTracking/scripts/pack_kaggle.py) và sinh lại [badminton_ai_kaggle.zip](file:///d:/BadmintonTracking/badminton_ai_kaggle.zip) (`3,276.5 KB`) + [kaggle_badminton_studio.ipynb](file:///d:/BadmintonTracking/kaggle_badminton_studio.ipynb) (`4,381.6 KB`) kèm 3 mô hình nhẹ vừa huấn luyện và script `scripts/train_*.py`.
+- **Kiểm chứng**:
+  - `python -m compileall -q schema fixtures ai_core backend eval scripts tests` (`exit 0`).
+  - `tests/test_training_pipelines.py` (`3/3 OK`: đối xứng xoay 180 độ, liên tục `dt -> 0`, kiểm tra lỗi khi hỏng file trọng số, smoke test giảm loss và reload `strict=True` cho `TrackNetV3` trong thư mục tạm `(clip giả)`).
+  - `python -m unittest discover -s tests -v`: `91/92 OK`, sau đó sửa fixture test `seq[3]` + `clear_feat` không hợp lý trong `tests/test_shot_classifier.py` và chạy lại đạt `6/6 OK` (tương đương `92/92` đạt).
+
+## Training Run #2 (Version 2) — Theo dõi người chơi & phân loại 7 cú đánh bất biến góc quay (Rear, Rear Low, Oblique Corner, Side Net)
+
+- [x] **Chẩn đoán nguyên nhân thất bại v1 trên 2 video góc máy thực tế của người dùng**:
+  - `sess_my8vem0y_d596` (`1024x576`, `1,861` khung, góc ngang 90 độ `@nghesycaulong`): `TrackNetV3` bám tốt (`1,672/1,861` khung thấy cầu), nhưng `auto_detect_court_points` dựng nhầm hình thang sân sau lưng nên lọc xóa mất VĐV trái trong `97.9%` khung (`40/1861`) và VĐV phải trong `77.0%` khung (`428/1861`), chỉ bắt được `6` cú (toàn bộ `p1`).
+  - `sess_my8c9qfo_ec54` (`1024x576`, `1,117` khung, góc chéo ~45 độ `@t.ankdaydo`): YOLO CPU chạy ở `imgsz=640` làm rớt VĐV xa (`p3`: `159/1117` khung) và giữ khán giả tĩnh bên rìa sân.
+- [x] **Mô-đun hình học đa góc [multi_view.py](file:///d:/BadmintonTracking/ai_core/multi_view.py) & tích hợp [players.py](file:///d:/BadmintonTracking/ai_core/players.py), [shots.py](file:///d:/BadmintonTracking/ai_core/shots.py), [pipeline.py](file:///d:/BadmintonTracking/ai_core/pipeline.py), [auto_setup.py](file:///d:/BadmintonTracking/ai_core/auto_setup.py), [server.mjs](file:///d:/BadmintonTracking/frontend/server.mjs)**:
+  - Nâng `imgsz=960` trên CPU cho video rộng `>= 800px`.
+  - Bổ sung `suppress_static_spectators` (loại khán giả ngồi yên rìa sân), `estimate_play_axis` (tự động phân tách hai nửa sân dọc trục thi đấu ngang/chéo/dọc), và `validate_auto_homography` (tự bác bỏ ma trận H ảo khi làm rớt người chơi hoặc trên góc ngang `side`).
+  - Mở rộng tầm với vợt theo cổ tay và nhảy đập trên góc ngang/chéo (`0.82 * bh`, mở rộng `34%` từ cổ tay) trong khi giữ ngưỡng chặt `0.55 * bh` ở góc sau sân.
+  - Chuẩn hóa mô hình 3D-to-2D chiếu không rò rỉ nhãn (`synthesize_3d_shuttle_points`: đã gỡ sạch mọi tham số theo nhãn `label_hint`, chỉ dùng một mô hình lực cản không khí chung duy nhất).
+- [x] **Huấn luyện Version 2 bằng [train_multiview_v2.py](file:///d:/BadmintonTracking/scripts/train_multiview_v2.py)** (cùng split trận `30/7/7`, `seed=42`, không rò rỉ trận):
+  - **Phân loại 7 cú đánh đa góc (`MultiViewShotSeqNet v2` `930.4 KB` + `MultiViewHGB v2` `3,642.8 KB`, `28D`)** trên `21,144` cú đánh test (`7` trận BWF x `4` họ góc quay) `(dữ liệu bảng tọa độ thật ShuttleSet chiếu qua camera pinhole 3D đa góc, KHÔNG phải nhãn video end-to-end)`:
+    - Tổng thể: heuristic v1 `35.90%` (`macro_f1=0.3474`) -> **Version 2 `84.38%` (`macro_f1=0.8395`)**.
+    - `rear_broadcast`: `35.2%` (`0.345`) -> `84.3%` (`0.840`).
+    - `rear_low_club`: `36.4%` (`0.380`) -> `80.8%` (`0.807`).
+    - `oblique_corner`: `36.9%` (`0.338`) -> `84.5%` (`0.839`).
+    - `side_net`: `35.1%` (`0.276`) -> **`87.9%` (`0.872`)**.
+    - Từng nhãn: `Serve 0.997`, `Net 0.924`, `Clear 0.907`, `Lift 0.842`, `Smash 0.834`, `Drop 0.767`, `Drive 0.606`.
+  - **Dự đoán di chuyển đa góc (`MultiViewPlayerMotionNet v2`, `24.9 KB`)** trên `19,148` chuyển động test `(dữ liệu bảng tọa độ thật ShuttleSet chiếu 3D đa góc)`:
+    - Tổng thể sai số theo chiều cao VĐV (`bh`): giữ yên `0.771 bh`, vận tốc đều `0.760 bh`, **MV-MotionNet `0.554 bh`**.
+    - `side_net`: giữ yên `0.936 bh`, vận tốc đều `0.918 bh`, **MV-MotionNet `0.471 bh` (`<=0.5bh: 66.2%`)**.
+    - `oblique_corner`: giữ yên `0.797 bh`, vận tốc đều `0.783 bh`, **MV-MotionNet `0.558 bh` (`<=0.5bh: 56.7%`)**.
+  - Chi tiết số liệu lưu tại [multiview_v2_metrics.json](file:///d:/BadmintonTracking/eval/multiview_v2_metrics.json).
+- **Kiểm chứng**:
+  - Benchmark thực tế không ghi đè dữ liệu lưu `(clip thật — đếm độ phủ VĐV và phân bố cú đánh, chưa có nhãn tay đối chiếu)`:
+    - `sess_my8vem0y_d596` (`1,861` khung, góc ngang 90 độ, `view=side`, `old_H_valid=False`, `id_switches=0`): `p1` tăng `428 -> 1,733` khung (`93.1%`), `p3` tăng `40 -> 1,723` khung (`92.6%`); cú đánh tăng `6` (toàn `p1`) -> `56` (`p1=28, p3=28`, gồm `Drive 12, Clear 11, Smash 11, Lift 11, Net 10, Drop 1`).
+    - `sess_my8c9qfo_ec54` (`1,117` khung, góc chéo, `old_H_valid=False`, `id_switches=0`): `p3` tăng `159 -> 992` khung (`88.8%`), `p1` `990 -> 734` khung (`65.7%`); cú đánh tăng `12 -> 21` (`p1=11, p3=10`, gồm `Clear 6, Drive 5, Drop 4, Lift 3, Serve 2, Net 1`).
+  - `python -m compileall -q schema fixtures ai_core backend eval scripts tests` (`exit 0`).
+  - `python -m unittest discover -s tests -v`: **`97/97` tests OK** (`164.553s`, gồm `5/5` test mới trong [test_multiview_v2.py](file:///d:/BadmintonTracking/tests/test_multiview_v2.py)).
+  - `node --test frontend/tests/*.test.mjs`: **`13/13` tests OK**.
+

@@ -74,16 +74,24 @@ def probe_video_auto_setup(
         ym = require_yolo_pose_model(weights_dir)
         raw_dets_list = detect_players_yolo_batch(sampled_frames, ym)
 
+    from ai_core.multi_view import estimate_play_axis, suppress_static_spectators
+
+    raw_dets_list = suppress_static_spectators(raw_dets_list, vw, vh)
+    play_axis = estimate_play_axis(raw_dets_list, vw, vh) if raw_dets_list else None
+
     req_mode = mode if mode in ("singles", "doubles", "auto") else "auto"
     mode_info = None
     if req_mode == "auto" and raw_dets_list:
-        mode_info = detect_match_mode_from_frames(raw_dets_list, None, None, vh, vw)
+        mode_info = detect_match_mode_from_frames(raw_dets_list, None, None, vh, vw, play_axis=play_axis)
         resolved_mode = mode_info["mode"]
     else:
         resolved_mode = "singles" if req_mode == "singles" else "doubles"
 
-    sample_frames = [filter_image_player_detections(dets, vh, vw, mode=resolved_mode) for dets in raw_dets_list]
-    best_seed = select_best_seed_frame_dets(sample_frames, mode=resolved_mode, dims_m=None) if sample_frames else []
+    sample_frames = [
+        filter_image_player_detections(dets, vh, vw, mode=resolved_mode, play_axis=play_axis)
+        for dets in raw_dets_list
+    ]
+    best_seed = select_best_seed_frame_dets(sample_frames, mode=resolved_mode, dims_m=None, play_axis=play_axis) if sample_frames else []
     anchor_frame = (
         next((i for i, ds in zip(sampled_indices, sample_frames) if ds is best_seed), sampled_indices[0])
         if best_seed
@@ -91,12 +99,12 @@ def probe_video_auto_setup(
     )
     nearby_samples = [ds for _idx_s, ds in zip(sampled_indices, sample_frames) if ds is not best_seed]
     merged_seed = (
-        recover_missing_players_from_neighbors(best_seed, nearby_samples, mode=resolved_mode, dims_m=None)
+        recover_missing_players_from_neighbors(best_seed, nearby_samples, mode=resolved_mode, dims_m=None, play_axis=play_axis)
         if best_seed
         else []
     )
     players_init = (
-        auto_init_players_from_detections(merged_seed, mode=resolved_mode, dims_m=None, fill_missing=False)
+        auto_init_players_from_detections(merged_seed, mode=resolved_mode, dims_m=None, fill_missing=False, play_axis=play_axis)
         if merged_seed
         else []
     )

@@ -20,6 +20,7 @@ include_patterns = [
     "schema/**/*",
     "config/**/*.yaml",
     "scripts/download_weights.py",
+    "scripts/train_*.py",
     "fixtures/labels/synthetic_dev_02.json",
     "package.json",
 ]

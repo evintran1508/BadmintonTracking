@@ -25,48 +25,43 @@ def require_tracknet_weights(weights_dir: Optional[pathlib.Path] = None) -> path
     return weights_file
 
 
-def load_tracknet_model(weights_dir: Optional[pathlib.Path] = None) -> Tuple[Any, str]:
-    """Load real TrackNetV3 (`seq_len=8`, `bg_mode='concat'`) with `strict=True` checkpoint verification."""
-    weights_file = require_tracknet_weights(weights_dir)
-    key = str(weights_file.resolve())
-    if key in _TRACKNET_CACHE:
-        return _TRACKNET_CACHE[key]
-
+def build_tracknetv3_model(in_dim: int = 27, out_dim: int = 8) -> Any:
+    """Build TrackNetV3 (`seq_len=8`, `bg_mode='concat'`) shared by training and strict inference."""
     _ensure_torch_numpy_bridge()
     import torch
     import torch.nn as nn
 
     class Conv2DBlock(nn.Module):
-        def __init__(self, in_dim: int, out_dim: int) -> None:
+        def __init__(self, c_in: int, c_out: int) -> None:
             super().__init__()
-            self.conv = nn.Conv2d(in_dim, out_dim, kernel_size=3, padding=1, bias=False)
-            self.bn = nn.BatchNorm2d(out_dim)
+            self.conv = nn.Conv2d(c_in, c_out, kernel_size=3, padding=1, bias=False)
+            self.bn = nn.BatchNorm2d(c_out)
             self.relu = nn.ReLU(inplace=True)
 
         def forward(self, x: torch.Tensor) -> torch.Tensor:
             return self.relu(self.bn(self.conv(x)))
 
     class Double2DConv(nn.Module):
-        def __init__(self, in_dim: int, out_dim: int) -> None:
+        def __init__(self, c_in: int, c_out: int) -> None:
             super().__init__()
-            self.conv_1 = Conv2DBlock(in_dim, out_dim)
-            self.conv_2 = Conv2DBlock(out_dim, out_dim)
+            self.conv_1 = Conv2DBlock(c_in, c_out)
+            self.conv_2 = Conv2DBlock(c_out, c_out)
 
         def forward(self, x: torch.Tensor) -> torch.Tensor:
             return self.conv_2(self.conv_1(x))
 
     class Triple2DConv(nn.Module):
-        def __init__(self, in_dim: int, out_dim: int) -> None:
+        def __init__(self, c_in: int, c_out: int) -> None:
             super().__init__()
-            self.conv_1 = Conv2DBlock(in_dim, out_dim)
-            self.conv_2 = Conv2DBlock(out_dim, out_dim)
-            self.conv_3 = Conv2DBlock(out_dim, out_dim)
+            self.conv_1 = Conv2DBlock(c_in, c_out)
+            self.conv_2 = Conv2DBlock(c_out, c_out)
+            self.conv_3 = Conv2DBlock(c_out, c_out)
 
         def forward(self, x: torch.Tensor) -> torch.Tensor:
             return self.conv_3(self.conv_2(self.conv_1(x)))
 
     class TrackNetV3(nn.Module):
-        def __init__(self, in_dim: int = 27, out_dim: int = 8) -> None:
+        def __init__(self) -> None:
             super().__init__()
             self.down_block_1 = Double2DConv(in_dim, 64)
             self.down_block_2 = Double2DConv(64, 128)
@@ -89,6 +84,19 @@ def load_tracknet_model(weights_dir: Optional[pathlib.Path] = None) -> Tuple[Any
             u3 = self.up_block_3(torch.cat([self.upsample(u2), x1], dim=1))
             return torch.sigmoid(self.predictor(u3))
 
+    return TrackNetV3()
+
+
+def load_tracknet_model(weights_dir: Optional[pathlib.Path] = None) -> Tuple[Any, str]:
+    """Load real TrackNetV3 (`seq_len=8`, `bg_mode='concat'`) with `strict=True` checkpoint verification."""
+    weights_file = require_tracknet_weights(weights_dir)
+    key = str(weights_file.resolve())
+    if key in _TRACKNET_CACHE:
+        return _TRACKNET_CACHE[key]
+
+    _ensure_torch_numpy_bridge()
+    import torch
+
     device = "cuda" if torch.cuda.is_available() else "cpu"
     if device == "cpu":
         import os
@@ -97,7 +105,7 @@ def load_tracknet_model(weights_dir: Optional[pathlib.Path] = None) -> Tuple[Any
         except Exception:
             pass
     ckpt = torch.load(key, map_location=device, weights_only=False)
-    model = TrackNetV3(in_dim=27, out_dim=8).to(device)
+    model = build_tracknetv3_model(in_dim=27, out_dim=8).to(device)
     model.load_state_dict(ckpt["model"], strict=True)
     model.eval()
     _TRACKNET_CACHE[key] = (model, device)

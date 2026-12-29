@@ -8,6 +8,12 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from ai_core.court import calibrate_court
 from ai_core.players import px_to_court_m, track_players_in_video
+from ai_core.shot_classifier import (
+    extract_multiview_shot_features,
+    extract_shot_features,
+    predict_rally_shots_ml,
+    predict_shot_type_ml,
+)
 from ai_core.shuttle import track_shuttle_in_video
 
 
@@ -20,6 +26,7 @@ def _check_racket_contact(
     prefer_team: Optional[str] = None,
     tolerance_frames: int = 1,
     player_teams: Optional[Dict[str, str]] = None,
+    allow_extended_reach: bool = False,
 ) -> Tuple[Optional[str], float, float, Optional[Tuple[float, float]], bool]:
     """
     Check if any player can physically reach the shuttle at (sx_px, sy_px) with their racket.
@@ -61,16 +68,24 @@ def _check_racket_contact(
             if bbox and len(bbox) == 4:
                 x1, y1, x2, y2 = bbox
                 bh = max(40.0, float(y2 - y1))
-                # Shuttle > 0.55 * bh above top of player's bounding box is out of vertical racket reach
-                if sy_px < y1 - bh * 0.55:
+                # Use stricter 0.55*bh overhead cap on rear-view courts (avoids falling lob parallax);
+                # allow extended 0.82*bh full-arm+racket reach on side/oblique views.
+                ov_cap = 0.82 if allow_extended_reach else 0.55
+                if sy_px < y1 - bh * ov_cap:
                     continue
                 cx = (x1 + x2) * 0.5
                 strike_pts: List[Tuple[float, float]] = [(cx, y1 + bh * 0.25)]
-                if sy_px >= y1 - bh * 0.48:
-                    strike_pts.append((cx, y1 - bh * 0.15))
+                if sy_px >= y1 - bh * (0.72 if allow_extended_reach else 0.48):
+                    strike_pts.append((cx, y1 - bh * (0.22 if allow_extended_reach else 0.15)))
+                if allow_extended_reach:
+                    strike_pts.append((x1 - bh * 0.18, y1 + bh * 0.36))
+                    strike_pts.append((x2 + bh * 0.18, y1 + bh * 0.36))
                 for w_pt in wrists:
                     if w_pt and len(w_pt) >= 2:
-                        strike_pts.append((float(w_pt[0]), float(w_pt[1])))
+                        wx, wy = float(w_pt[0]), float(w_pt[1])
+                        strike_pts.append((wx, wy))
+                        if allow_extended_reach:
+                            strike_pts.append((wx + 0.34 * (wx - cx), wy + 0.34 * (wy - (y1 + bh * 0.28))))
                 eff_dist = min(math.hypot(px - sx_px, py - sy_px) for px, py in strike_pts)
             elif foot:
                 bh = 220.0 if (pm is not None and pm[1] >= 6.7) else 120.0
@@ -102,6 +117,33 @@ def _team_of(pid: str, player_teams: Optional[Dict[str, str]] = None) -> str:
     if player_teams and pid in player_teams:
         return player_teams[pid]
     return "A" if pid in ("p1", "p2") else "B"
+
+
+def _find_opponent_pos_m(
+    f_num: int,
+    hitter_pid: str,
+    to_court: Optional[Tuple[float, float]],
+    player_frames: List[Dict[str, Any]],
+    player_teams: Optional[Dict[str, str]] = None,
+) -> Optional[Tuple[float, float]]:
+    """Return opposing player foot coordinate in meters (nearest to landing target in doubles)."""
+    if f_num < 0 or f_num >= len(player_frames):
+        return None
+    h_team = _team_of(hitter_pid, player_teams)
+    cands: List[Tuple[float, float]] = []
+    for pid, pdata in player_frames[f_num].get("players", {}).items():
+        if _team_of(pid, player_teams) == h_team:
+            continue
+        raw_pm = pdata.get("foot_court_m")
+        if raw_pm is not None and len(raw_pm) >= 2:
+            cands.append((float(raw_pm[0]), float(raw_pm[1])))
+    if not cands:
+        return None
+    if len(cands) == 1:
+        return cands[0]
+    if to_court is not None:
+        return min(cands, key=lambda c: math.hypot(c[0] - to_court[0], c[1] - to_court[1]))
+    return (sum(c[0] for c in cands) / len(cands), sum(c[1] for c in cands) / len(cands))
 
 
 def _nearest_player_at_frame(
@@ -205,10 +247,10 @@ def _classify_shot_type(
     # High lofted trajectories ascending well above impact and travelling deep are Clears / Lifts
     is_high_loft = (
         (peak_rise_frac >= 0.085 and flight_sec >= 0.55)
-        or (early_dy_norm <= -8.5 and peak_rise_frac >= 0.055 and flight_sec >= 0.65)
-        or (peak_rise_frac >= 0.039 and to_net >= 2.85)
+        or (early_dy_norm <= -8.5 and peak_rise_frac >= 0.060 and flight_sec >= 0.65)
+        or (peak_rise_frac >= 0.068 and flight_sec >= 0.65 and to_net >= 2.85)
     )
-    if is_high_loft and to_net >= 2.85:
+    if is_high_loft and to_net >= 2.85 and (speed_kmh is None or speed_kmh < 95.0):
         if not is_overhead and from_net <= 3.1:
             return "Lift"
         return "Clear"
@@ -453,6 +495,76 @@ def _measure_launch_speed_px(
     return max(v_px_list, default=0.0)
 
 
+def _measure_arc_metrics_px(
+    f_num: int,
+    next_f: int,
+    shuttle_frames: List[Dict[str, Any]],
+    fps: float,
+) -> Tuple[float, float, float, float]:
+    """Compute (end_speed_px_30, launch_dy_px_30, chord_rise_px, apex_t_frac) along [f_num, next_f]."""
+    n = len(shuttle_frames)
+    span_idx = max(1, next_f - f_num)
+    k_launch = min(next_f, f_num + max(2, int(round(fps * 0.10))))
+    k_end = max(f_num, next_f - max(2, int(round(fps * 0.12))))
+    sf0 = shuttle_frames[f_num] if f_num < n else {}
+    sf1 = shuttle_frames[next_f] if next_f < n else sf0
+    sx0 = float(sf0["x_px"]) if sf0.get("x_px") is not None else 0.0
+    sy0 = float(sf0["y_px"]) if sf0.get("y_px") is not None else 0.0
+    sx1 = float(sf1["x_px"]) if sf1.get("x_px") is not None else sx0
+    sy1 = float(sf1["y_px"]) if sf1.get("y_px") is not None else sy0
+
+    launch_dy_30 = 0.0
+    if k_launch < n and shuttle_frames[k_launch].get("visible") and shuttle_frames[k_launch].get("y_px") is not None:
+        launch_dy_30 = ((float(shuttle_frames[k_launch]["y_px"]) - sy0) / max(1, k_launch - f_num)) * (fps / 30.0)
+
+    end_speed_30 = 0.0
+    if k_end < n and shuttle_frames[k_end].get("visible") and shuttle_frames[k_end].get("x_px") is not None:
+        ed = math.hypot(sx1 - float(shuttle_frames[k_end]["x_px"]), sy1 - float(shuttle_frames[k_end]["y_px"]))
+        end_speed_30 = (ed / max(1, next_f - k_end)) * (fps / 30.0)
+
+    chord_rise = 0.0
+    apex_t = 0.5
+    for k in range(f_num, min(n, next_f + 1)):
+        sf = shuttle_frames[k]
+        if sf.get("visible") and sf.get("y_px") is not None:
+            t_f = (k - f_num) / span_idx
+            cy = sy0 + t_f * (sy1 - sy0)
+            rise = cy - float(sf["y_px"])
+            if rise > chord_rise:
+                chord_rise = rise
+                apex_t = t_f
+    return end_speed_30, launch_dy_30, chord_rise, apex_t
+
+
+def _find_opponent_px_info(
+    f_num: int,
+    hitter_pid: str,
+    target_px: Optional[Tuple[float, float]],
+    player_frames: List[Dict[str, Any]],
+    player_teams: Optional[Dict[str, str]] = None,
+) -> Tuple[Optional[Tuple[float, float]], float]:
+    """Return (opp_foot_px, opp_bh) for opposing player at frame f_num."""
+    if f_num < 0 or f_num >= len(player_frames):
+        return None, 130.0
+    h_team = _team_of(hitter_pid, player_teams)
+    cands: List[Tuple[Tuple[float, float], float]] = []
+    for pid, pdata in player_frames[f_num].get("players", {}).items():
+        if _team_of(pid, player_teams) == h_team:
+            continue
+        fp = pdata.get("foot_px")
+        bb = pdata.get("bbox_px")
+        bh = max(45.0, float(bb[3] - bb[1])) if (bb and len(bb) >= 4) else 130.0
+        if fp and len(fp) >= 2:
+            cands.append(((float(fp[0]), float(fp[1])), bh))
+        elif bb and len(bb) >= 4:
+            cands.append((((float(bb[0]) + float(bb[2])) * 0.5, float(bb[3])), bh))
+    if not cands:
+        return None, 130.0
+    if len(cands) == 1 or target_px is None:
+        return cands[0]
+    return min(cands, key=lambda c: math.hypot(c[0][0] - target_px[0], c[0][1] - target_px[1]))
+
+
 def detect_shots_and_rallies(
     shuttle_frames: List[Dict[str, Any]],
     player_frames: List[Dict[str, Any]],
@@ -460,11 +572,21 @@ def detect_shots_and_rallies(
     fps: float = 30.0,
     frame_h: Optional[int] = None,
     player_teams: Optional[Dict[str, str]] = None,
+    shot_classifier: Optional[Dict[str, Any]] = None,
+    court_width_m: float = 6.1,
+    court_length_m: float = 13.4,
+    play_axis: Optional[Any] = None,
+    multiview_classifier: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     n = len(shuttle_frames)
     vis_indices = [i for i, sf in enumerate(shuttle_frames) if sf.get("visible") and sf.get("x_px") is not None]
     if not vis_indices:
         return [], []
+    if H is None and play_axis is None and player_frames:
+        from ai_core.multi_view import estimate_play_axis
+        raw_lists = [list(pf.get("players", {}).values()) for pf in player_frames]
+        play_axis = estimate_play_axis(raw_lists, 0, int(frame_h or 0))
+    ext_reach = (H is None) or (play_axis is not None and getattr(play_axis, "view_type", "rear") != "rear")
 
     H_inv = np.linalg.inv(H) if H is not None else None
     frame_h_est = _infer_frame_height(H_inv, frame_h) if H_inv is not None else float(frame_h or 720)
@@ -516,7 +638,8 @@ def detect_shots_and_rallies(
         f0_sx, f0_sy = float(f0_sf["x_px"]), float(f0_sf["y_px"])
         f0_court = px_to_court_m(H, f0_sx, f0_sy) if H is not None else None
         serve_pid, _, _, _, is_srv_contact = _check_racket_contact(
-            start_f, f0_sx, f0_sy, f0_court, player_frames, tolerance_frames=1, player_teams=player_teams
+            start_f, f0_sx, f0_sy, f0_court, player_frames, tolerance_frames=1, player_teams=player_teams,
+            allow_extended_reach=ext_reach,
         )
         if not is_srv_contact:
             for f_cand in range(start_f, min(start_f + 3, end_f)):
@@ -525,7 +648,8 @@ def detect_shots_and_rallies(
                     sc_x, sc_y = float(sf_c["x_px"]), float(sf_c["y_px"])
                     sc_court = px_to_court_m(H, sc_x, sc_y) if H is not None else None
                     c_pid, _, _, _, c_is_contact = _check_racket_contact(
-                        f_cand, sc_x, sc_y, sc_court, player_frames, tolerance_frames=0
+                        f_cand, sc_x, sc_y, sc_court, player_frames, tolerance_frames=0,
+                        allow_extended_reach=ext_reach,
                     )
                     if c_is_contact:
                         start_f = f_cand
@@ -678,7 +802,8 @@ def detect_shots_and_rallies(
 
                 if last_team is None:
                     any_pid, _, _, any_pos, any_contact = _check_racket_contact(
-                        c_idx, sx_px, sy_px, s_court, player_frames, player_teams=player_teams
+                        c_idx, sx_px, sy_px, s_court, player_frames, player_teams=player_teams,
+                        allow_extended_reach=ext_reach,
                     )
                     if any_contact and any_pid is not None:
                         chosen_c = cand
@@ -690,7 +815,7 @@ def detect_shots_and_rallies(
                 if cand["side"] in (None, opp_team):
                     opp_pid, _, _, opp_pos, opp_contact = _check_racket_contact(
                         c_idx, sx_px, sy_px, s_court, player_frames, prefer_team=opp_team,
-                        tolerance_frames=0 if cand["side"] else 1, player_teams=player_teams,
+                        tolerance_frames=1, player_teams=player_teams, allow_extended_reach=ext_reach,
                     )
                     if opp_contact and opp_pid is not None:
                         chosen_c = cand
@@ -811,6 +936,24 @@ def detect_shots_and_rallies(
             flight_sec = max(0.05, (next_f - f_num) / fps)
             is_overhead = _is_overhead_contact(f_num, sy_px, best_pid, player_frames)
 
+            opp_pos_m = (
+                _find_opponent_pos_m(f_num, best_pid, to_court, player_frames, player_teams=player_teams)
+                if (H is not None and to_court is not None)
+                else None
+            )
+            opp_foot_px, opp_bh = _find_opponent_px_info(
+                f_num, best_pid, (next_sx, next_sy), player_frames, player_teams=player_teams
+            )
+            recv_foot_px: Optional[Tuple[float, float]] = None
+            if s_in_seg + 1 < len(shot_frames) and next_f < len(player_frames):
+                np_key = shot_pids[next_f][0]
+                rf_val = player_frames[next_f].get("players", {}).get(np_key, {}).get("foot_px")
+                if rf_val and len(rf_val) >= 2:
+                    recv_foot_px = (float(rf_val[0]), float(rf_val[1]))
+            end_v_30, launch_dy_30, chord_rise_px, apex_t_frac = _measure_arc_metrics_px(
+                f_num, next_f, shuttle_frames, fps
+            )
+            h_foot_tup = (float(h_foot[0]), float(h_foot[1])) if (h_foot and len(h_foot) >= 2) else None
             if H is not None and best_pos_m is not None and to_court is not None:
                 shot_type = _classify_shot_type(
                     False,
@@ -830,8 +973,8 @@ def detect_shots_and_rallies(
                     is_overhead,
                     v_after_30,
                     hitter_bh,
-                    peak_rise_px,
-                    early_dy_norm,
+                    chord_rise_px,
+                    launch_dy_30,
                     flight_sec,
                     hitter_y_frac,
                     receiver_y_frac,
@@ -853,21 +996,36 @@ def detect_shots_and_rallies(
                     "landing_px": [round(next_sx, 1), round(next_sy, 1)],
                     "is_attack": shot_type in ("Smash", "Drop", "Net"),
                     "_v_after_30": v_after_30,
+                    "_end_v_30": end_v_30,
+                    "_launch_dy_30": launch_dy_30,
+                    "_chord_rise_px": chord_rise_px,
+                    "_apex_t_frac": apex_t_frac,
                     "_peak_rise_px": peak_rise_px,
                     "_flight_sec": flight_sec,
                     "_early_dy_norm": early_dy_norm,
                     "_is_overhead": is_overhead,
                     "_hitter_bh": hitter_bh,
+                    "_hitter_foot_px": h_foot_tup,
+                    "_opp_foot_px": opp_foot_px,
+                    "_opp_bh": opp_bh,
+                    "_recv_foot_px": recv_foot_px,
                     "_hitter_y_frac": hitter_y_frac,
                     "_receiver_y_frac": receiver_y_frac,
+                    "_opp_pos_m": [opp_pos_m[0], opp_pos_m[1]] if opp_pos_m is not None else None,
                 }
             )
 
         # Sub-split into distinct rallies when consecutive shots are separated by >3.2s
+        # or when a wide missed-contact gap caused the same team to appear twice in a row.
         sub_groups: List[List[Dict[str, Any]]] = [[seg_shots[0]]]
         if n > 90:
             for sh_item in seg_shots[1:]:
-                if sh_item["frame"] - sub_groups[-1][-1]["frame"] > sub_rally_gap:
+                prev_item = sub_groups[-1][-1]
+                same_team_gap = (
+                    _team_of(sh_item["player_id"], player_teams) == _team_of(prev_item["player_id"], player_teams)
+                    and (sh_item["frame"] - prev_item["frame"]) >= int(fps * 2.0)
+                )
+                if sh_item["frame"] - prev_item["frame"] > sub_rally_gap or same_team_gap:
                     sub_groups.append([sh_item])
                 else:
                     sub_groups[-1].append(sh_item)
@@ -893,18 +1051,32 @@ def detect_shots_and_rallies(
             )
             is_clean_serve = (sub_idx > 0 or keep_start) and not (first_s["_is_overhead"] or resumes_after_cut)
             if first_s["from_court_m"] is not None and first_s["to_court_m"] is not None:
-                first_s["shot_type"] = _classify_shot_type(
-                    is_clean_serve,
-                    first_s["speed_kmh"],
-                    tuple(first_s["from_court_m"]),
-                    tuple(first_s["to_court_m"]),
-                    first_s["_early_dy_norm"],
-                    v_after_30=first_s["_v_after_30"],
-                    peak_rise_px=first_s["_peak_rise_px"],
-                    flight_sec=first_s["_flight_sec"],
-                    is_overhead=first_s["_is_overhead"],
-                    frame_h=frame_h_est,
-                )
+                if is_clean_serve:
+                    first_s["shot_type"] = _classify_shot_type(
+                        True,
+                        first_s["speed_kmh"],
+                        tuple(first_s["from_court_m"]),
+                        tuple(first_s["to_court_m"]),
+                        first_s["_early_dy_norm"],
+                        v_after_30=first_s["_v_after_30"],
+                        peak_rise_px=first_s["_peak_rise_px"],
+                        flight_sec=first_s["_flight_sec"],
+                        is_overhead=first_s["_is_overhead"],
+                        frame_h=frame_h_est,
+                    )
+                elif shot_classifier is None:
+                    first_s["shot_type"] = _classify_shot_type(
+                        False,
+                        first_s["speed_kmh"],
+                        tuple(first_s["from_court_m"]),
+                        tuple(first_s["to_court_m"]),
+                        first_s["_early_dy_norm"],
+                        v_after_30=first_s["_v_after_30"],
+                        peak_rise_px=first_s["_peak_rise_px"],
+                        flight_sec=first_s["_flight_sec"],
+                        is_overhead=first_s["_is_overhead"],
+                        frame_h=frame_h_est,
+                    )
             else:
                 first_s["shot_type"] = _classify_shot_type_uncalibrated(
                     is_clean_serve,
@@ -920,11 +1092,121 @@ def detect_shots_and_rallies(
                 )
             first_s["is_attack"] = first_s["shot_type"] in ("Smash", "Drop", "Net")
 
+            # Run full-rally sequence ML classification (ShotSeqNet BiGRU + HGB v2) with opponent context
+            if H is not None and shot_classifier is not None:
+                net_y_m = court_length_m * 0.5
+                valid_ml_indices: List[int] = []
+                seq_feat_rows: List[np.ndarray] = []
+                allow_srv_mask: List[bool] = []
+                for idx_r, s_item in enumerate(sub_shots):
+                    fm = s_item.get("from_court_m")
+                    tm = s_item.get("to_court_m")
+                    fs = float(s_item["_flight_sec"])
+                    if fm is None or tm is None or not (0.15 <= fs <= 2.6):
+                        continue
+                    if (fm[1] < net_y_m) == (tm[1] < net_y_m):
+                        continue
+                    prev_s = sub_shots[idx_r - 1] if idx_r > 0 else None
+                    prev_from = tuple(prev_s["from_court_m"]) if (prev_s and prev_s.get("from_court_m")) else None
+                    prev_to = tuple(prev_s["to_court_m"]) if (prev_s and prev_s.get("to_court_m")) else None
+                    prev_fs = float(prev_s["_flight_sec"]) if prev_s else None
+                    prev_oh = bool(prev_s["_is_overhead"]) if prev_s else None
+                    opp_raw = s_item.get("_opp_pos_m")
+                    opp_tup = (float(opp_raw[0]), float(opp_raw[1])) if opp_raw is not None else None
+                    is_srv_slot = idx_r == 0 and is_clean_serve
+                    seq_feat_rows.append(
+                        extract_shot_features(
+                            from_m=(float(fm[0]), float(fm[1])),
+                            to_m=(float(tm[0]), float(tm[1])),
+                            flight_sec=fs,
+                            is_overhead=bool(s_item["_is_overhead"]),
+                            court_width_m=court_width_m,
+                            court_length_m=court_length_m,
+                            prev_from_m=prev_from,
+                            prev_to_m=prev_to,
+                            prev_flight_sec=prev_fs,
+                            prev_is_overhead=prev_oh,
+                            is_first_in_rally=is_srv_slot,
+                            shot_index_in_rally=idx_r,
+                            hitter_m=(float(fm[0]), float(fm[1])),
+                            opp_m=opp_tup,
+                        )
+                    )
+                    valid_ml_indices.append(idx_r)
+                    allow_srv_mask.append(is_srv_slot)
+
+                if seq_feat_rows:
+                    preds = predict_rally_shots_ml(
+                        shot_classifier,
+                        np.vstack(seq_feat_rows),
+                        allow_serve_mask=allow_srv_mask,
+                    )
+                    for pos_i, idx_r in enumerate(valid_ml_indices):
+                        ml_lbl, ml_conf = preds[pos_i]
+                        s_item = sub_shots[idx_r]
+                        if idx_r == 0 and is_clean_serve and (s_item["speed_kmh"] is None or s_item["speed_kmh"] < 105.0):
+                            s_item["shot_type"] = "Serve"
+                        elif ml_conf >= 0.40:
+                            s_item["shot_type"] = ml_lbl
+                        s_item["is_attack"] = s_item["shot_type"] in ("Smash", "Drop", "Net")
+
+            # Multi-view 28D sequence classification for uncalibrated / side / oblique cameras
+            if H is None and multiview_classifier is not None and play_axis is not None:
+                mv_rows: List[np.ndarray] = []
+                mv_idxs: List[int] = []
+                mv_allow: List[bool] = []
+                for idx_r, s_item in enumerate(sub_shots):
+                    fs = float(s_item["_flight_sec"])
+                    if not (0.14 <= fs <= 2.6):
+                        continue
+                    prev_s = sub_shots[idx_r - 1] if idx_r > 0 else None
+                    prev_bh = max(45.0, 0.5 * (float(prev_s["_hitter_bh"]) + float(prev_s["_opp_bh"]))) if prev_s else 120.0
+                    is_srv_slot = idx_r == 0 and is_clean_serve
+                    mv_rows.append(
+                        extract_multiview_shot_features(
+                            start_px=tuple(s_item["contact_px"]),
+                            end_px=tuple(s_item["landing_px"]),
+                            flight_sec=fs,
+                            is_overhead=bool(s_item["_is_overhead"]),
+                            hitter_foot_px=s_item.get("_hitter_foot_px"),
+                            hitter_bh=float(s_item["_hitter_bh"]),
+                            opp_foot_px=s_item.get("_opp_foot_px"),
+                            opp_bh=float(s_item["_opp_bh"]),
+                            next_hitter_foot_px=s_item.get("_recv_foot_px"),
+                            play_axis=play_axis,
+                            launch_speed_px_30=float(s_item["_v_after_30"]),
+                            end_speed_px_30=float(s_item["_end_v_30"]),
+                            launch_dy_px_30=float(s_item["_launch_dy_30"]),
+                            chord_rise_px=float(s_item["_chord_rise_px"]),
+                            apex_t_frac=float(s_item["_apex_t_frac"]),
+                            fps=fps,
+                            is_first_in_rally=is_srv_slot,
+                            shot_index_in_rally=idx_r,
+                            prev_is_overhead=bool(prev_s["_is_overhead"]) if prev_s else None,
+                            prev_flight_sec=float(prev_s["_flight_sec"]) if prev_s else None,
+                            prev_peak_rise_bh=(float(prev_s["_chord_rise_px"]) / prev_bh) if prev_s else None,
+                        )
+                    )
+                    mv_idxs.append(idx_r)
+                    mv_allow.append(is_srv_slot)
+                if mv_rows:
+                    mv_preds = predict_rally_shots_ml(multiview_classifier, np.vstack(mv_rows), allow_serve_mask=mv_allow)
+                    for pos_i, idx_r in enumerate(mv_idxs):
+                        ml_lbl, ml_conf = mv_preds[pos_i]
+                        s_item = sub_shots[idx_r]
+                        if idx_r == 0 and is_clean_serve and float(s_item["_v_after_30"]) < 18.0 * (frame_h_est / 720.0):
+                            s_item["shot_type"] = "Serve"
+                        elif ml_conf >= 0.38:
+                            s_item["shot_type"] = ml_lbl
+                        s_item["is_attack"] = s_item["shot_type"] in ("Smash", "Drop", "Net")
+
             rally_id = len(rallies) + 1
             for s_obj in sub_shots:
                 for tmp_k in (
-                    "_v_after_30", "_peak_rise_px", "_flight_sec", "_early_dy_norm", "_is_overhead",
-                    "_hitter_bh", "_hitter_y_frac", "_receiver_y_frac",
+                    "_v_after_30", "_end_v_30", "_launch_dy_30", "_chord_rise_px", "_apex_t_frac",
+                    "_peak_rise_px", "_flight_sec", "_early_dy_norm", "_is_overhead",
+                    "_hitter_bh", "_hitter_foot_px", "_opp_foot_px", "_opp_bh", "_recv_foot_px",
+                    "_hitter_y_frac", "_receiver_y_frac", "_opp_pos_m",
                 ):
                     s_obj.pop(tmp_k, None)
                 s_obj["idx"] = len(shots) + 1

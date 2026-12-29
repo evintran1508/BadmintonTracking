@@ -1,0 +1,76 @@
+{
+  "run_id": "training_run_1b_player_motion_net",
+  "dataset": "ShuttleSet (human-annotated BWF singles matches, MIT license)",
+  "evaluation_scope": "Player footwork transitions in court meters on held-out BWF matches (NOT pixel tracking ID-switch metric)",
+  "seed": 42,
+  "split": {
+    "total_matches": 44,
+    "train_matches": 30,
+    "val_matches": 7,
+    "test_matches": 7,
+    "train_transitions": 62670,
+    "val_transitions": 15589,
+    "test_transitions": 16197
+  },
+  "training": {
+    "best_epoch": 35,
+    "best_val_mean_error_m": 0.7647,
+    "train_sec": 61.87
+  },
+  "unconditional_tracker_prior_on_test": {
+    "static_hold_baseline": {
+      "mean_error_m": 1.5046,
+      "median_error_m": 1.3288,
+      "rmse_m": 1.7953,
+      "within_1m_rate": 0.3845,
+      "samples": 10803
+    },
+    "damped_const_vel_baseline": {
+      "mean_error_m": 1.6834,
+      "median_error_m": 1.5738,
+      "rmse_m": 1.9674,
+      "within_1m_rate": 0.3026,
+      "samples": 10803
+    },
+    "player_motion_net": {
+      "mean_error_m": 0.9385,
+      "median_error_m": 0.7839,
+      "rmse_m": 1.1416,
+      "within_1m_rate": 0.617,
+      "samples": 10803
+    }
+  },
+  "shuttle_conditioned_intercept_on_test": {
+    "static_hold_baseline": {
+      "mean_error_m": 1.9618,
+      "median_error_m": 1.9517,
+      "rmse_m": 2.2126,
+      "within_1m_rate": 0.2113,
+      "samples": 5394
+    },
+    "damped_const_vel_baseline": {
+      "mean_error_m": 1.9246,
+      "median_error_m": 1.9261,
+      "rmse_m": 2.1774,
+      "within_1m_rate": 0.2097,
+      "samples": 5394
+    },
+    "player_motion_net": {
+      "mean_error_m": 0.4604,
+      "median_error_m": 0.4127,
+      "rmse_m": 0.5402,
+      "within_1m_rate": 0.9511,
+      "samples": 5394
+    }
+  },
+  "test_match_ids": [
+    "Anders_Antonsen_Viktor_Axelsen_HSBC_BWF_WORLD_TOUR_FINALS_2020_Finals",
+    "Evgeniya_Kosetskaya_Michelle_Li_HSBC_BWF_WORLD_TOUR_FINALS_2020_QuarterFinals",
+    "Kento_MOMOTA_CHOU_Tien_Chen_Fuzhou_Open_2019_Finals",
+    "Kento_MOMOTA_Viktor_AXELSEN_Malaysia_Masters_2020_Finals",
+    "Viktor_Axelsen_Hans-Kristian_Solberg_VIittinghus_TOYOTA_THAILAND_OPEN_2021_Finals",
+    "Viktor_Axelsen_Jonatan_Christie_YONEX_Thailand_Open_2021_QuarterFinals",
+    "Viktor_Axelsen_Ng_Ka_Long_Angus_YONEX_Thailand_Open_2021_Finals"
+  ],
+  "model_size_bytes": 25326
+}
