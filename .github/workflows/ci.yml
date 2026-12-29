@@ -87,7 +87,7 @@ jobs:
       - name: Install, typecheck, build, and test frontend
         working-directory: frontend
         run: |
-          npm ci
+          npm install --no-audit --no-fund
           npm run typecheck
           npm run build
           npm test

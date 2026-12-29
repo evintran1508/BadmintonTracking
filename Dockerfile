@@ -2,7 +2,7 @@
 FROM node:24-slim AS frontend-builder
 WORKDIR /build/frontend
 COPY frontend/package*.json ./
-RUN npm ci
+RUN npm install --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
@@ -50,7 +50,7 @@ RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/*
 COPY frontend/package*.json /app/frontend/
-RUN cd /app/frontend && npm ci --omit=dev
+RUN cd /app/frontend && npm install --omit=dev --no-audit --no-fund
 COPY frontend/scripts /app/frontend/scripts
 COPY --from=frontend-builder /build/frontend/dist /app/frontend/dist
 CMD ["python", "-m", "backend.worker"]
