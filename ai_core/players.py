@@ -310,6 +310,7 @@ def filter_image_player_detections(
     vh: int,
     vw: int,
     mode: str = "doubles",
+    play_axis: Optional[Any] = None,
 ) -> List[Dict[str, Any]]:
     """Filter raw detections to active on-screen players without court homography."""
     if is_closeup_cut_frame(dets, vh, vw):
@@ -354,18 +355,26 @@ def filter_image_player_detections(
         centrality = 1.0 - abs((cx / max(1.0, float(vw))) - 0.5) * 1.4
         upright = 0.25 if bh >= bw * 1.05 else -0.35
         size_bonus = min(0.6, bh / max(1.0, float(vh)) * 1.6)
-        score = centrality * 1.4 + upright + size_bonus + det_conf
+        corridor_pen = 0.0
+        if play_axis is not None:
+            cross_d = abs(play_axis.cross_pos(fx, fy))
+            corridor_pen = 0.35 * max(0.0, cross_d / max(80.0, float(vh) * 0.45) - 1.0)
+        score = centrality * 1.4 + upright + size_bonus + det_conf - corridor_pen
         candidates.append((score, entry))
 
     if len(candidates) <= expected_count:
         return [c[1] for c in candidates]
 
     candidates.sort(key=lambda item: item[0], reverse=True)
-    ys = sorted(c[1]["foot_px"][1] for c in candidates)
-    split_y = max(vh * 0.44, min(vh * 0.66, ys[len(ys) // 2])) if vh > 0 else ys[len(ys) // 2]
     per_side = 2 if mode == "doubles" else 1
-    near = [c[1] for c in candidates if c[1]["foot_px"][1] >= split_y]
-    far = [c[1] for c in candidates if c[1]["foot_px"][1] < split_y]
+    if play_axis is not None:
+        near = [c[1] for c in candidates if play_axis.signed_pos(c[1]["foot_px"][0], c[1]["foot_px"][1]) >= 0.0]
+        far = [c[1] for c in candidates if play_axis.signed_pos(c[1]["foot_px"][0], c[1]["foot_px"][1]) < 0.0]
+    else:
+        ys = sorted(c[1]["foot_px"][1] for c in candidates)
+        split_y = max(vh * 0.44, min(vh * 0.66, ys[len(ys) // 2])) if vh > 0 else ys[len(ys) // 2]
+        near = [c[1] for c in candidates if c[1]["foot_px"][1] >= split_y]
+        far = [c[1] for c in candidates if c[1]["foot_px"][1] < split_y]
     chosen = near[:per_side] + far[:per_side]
     if len(chosen) < expected_count:
         chosen_ids = {id(x) for x in chosen}
@@ -742,6 +751,8 @@ def detect_players_yolo_batch(
         target_sz = imgsz
     elif is_cuda and max(vw, vh) >= 480:
         target_sz = 1280
+    elif max(vw, vh) >= 800:
+        target_sz = 960
     else:
         target_sz = 640
     dev = 0 if is_cuda else "cpu"
@@ -803,6 +814,7 @@ def detect_match_mode_from_frames(
     outer_dims_m: Optional[Dict[str, float]],
     vh: int,
     vw: int,
+    play_axis: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Infer whether match video is singles (1v1) or doubles (2v2) by voting across sampled frames."""
     singles_votes = 0.0
@@ -811,12 +823,15 @@ def detect_match_mode_from_frames(
     far_counts: List[int] = []
     tot_counts: List[int] = []
     frames_evaluated = 0
+    if H_outer is None and play_axis is None and frame_dets_list:
+        from ai_core.multi_view import estimate_play_axis
+        play_axis = estimate_play_axis(frame_dets_list, vw, vh)
 
     for dets in frame_dets_list:
         if not dets or is_closeup_cut_frame(dets, vh, vw):
             continue
         if H_outer is None or outer_dims_m is None:
-            filt_px = filter_image_player_detections(dets, vh, vw, mode="doubles")
+            filt_px = filter_image_player_detections(dets, vh, vw, mode="doubles", play_axis=play_axis)
             pts_px: List[Tuple[float, float, float]] = []
             for fp in filt_px:
                 if float(fp.get("conf", 0.0)) < 0.25:
@@ -828,11 +843,15 @@ def detect_match_mode_from_frames(
                 pts_px.append((fx, fy, bh))
             if not pts_px:
                 continue
-            ys = sorted(p[1] for p in pts_px)
-            split_y = vh * 0.55 if (len(ys) == 1 or max(ys) - min(ys) < vh * 0.08) else (min(ys) + max(ys)) * 0.5
             frames_evaluated += 1
-            near_c = sum(1 for _fx, fy, _bh in pts_px if fy >= split_y)
-            far_c = sum(1 for _fx, fy, _bh in pts_px if fy < split_y)
+            if play_axis is not None:
+                near_c = sum(1 for fx, fy, _bh in pts_px if play_axis.signed_pos(fx, fy) >= 0.0)
+                far_c = len(pts_px) - near_c
+            else:
+                ys = sorted(p[1] for p in pts_px)
+                split_y = vh * 0.55 if (len(ys) == 1 or max(ys) - min(ys) < vh * 0.08) else (min(ys) + max(ys)) * 0.5
+                near_c = sum(1 for _fx, fy, _bh in pts_px if fy >= split_y)
+                far_c = sum(1 for _fx, fy, _bh in pts_px if fy < split_y)
         else:
             pts_m: List[Tuple[float, float]] = []
             for d in dets:
@@ -886,7 +905,10 @@ def detect_match_mode_from_frames(
     }
 
 
-def _split_near_far_dets(dets: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+def _split_near_far_dets(
+    dets: List[Dict[str, Any]],
+    play_axis: Optional[Any] = None,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     if not dets:
         return [], []
     if all(d.get("foot_court_m") is not None for d in dets):
@@ -894,9 +916,20 @@ def _split_near_far_dets(dets: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any
             [d for d in dets if float(d["foot_court_m"][1]) >= 6.7],
             [d for d in dets if float(d["foot_court_m"][1]) < 6.7],
         )
+    if play_axis is not None:
+        near = [d for d in dets if d.get("foot_px") is not None and play_axis.signed_pos(d["foot_px"][0], d["foot_px"][1]) >= 0.0]
+        far = [d for d in dets if d.get("foot_px") is not None and play_axis.signed_pos(d["foot_px"][0], d["foot_px"][1]) < 0.0]
+        return near, far
+    xs = sorted(float(d["foot_px"][0]) for d in dets if d.get("foot_px") is not None)
     ys = sorted(float(d["foot_px"][1]) for d in dets if d.get("foot_px") is not None)
     if not ys:
         return list(dets), []
+    if len(xs) >= 2 and (xs[-1] - xs[0]) > 2.4 * max(1.0, ys[-1] - ys[0]):
+        split_x = (xs[0] + xs[-1]) * 0.5
+        return (
+            [d for d in dets if d.get("foot_px") is not None and float(d["foot_px"][0]) >= split_x],
+            [d for d in dets if d.get("foot_px") is not None and float(d["foot_px"][0]) < split_x],
+        )
     split_y = (ys[0] + ys[-1]) * 0.5 if len(ys) >= 2 else ys[0] - 1.0
     near = [d for d in dets if d.get("foot_px") is not None and float(d["foot_px"][1]) >= split_y]
     far = [d for d in dets if d.get("foot_px") is not None and float(d["foot_px"][1]) < split_y]
@@ -918,17 +951,22 @@ def auto_init_players_from_detections(
     dims_m: Optional[Dict[str, float]] = None,
     *,
     fill_missing: bool = True,
+    play_axis: Optional[Any] = None,
 ) -> List[Dict[str, Any]]:
     """Initialize 2 or 4 players from court or image-space detections."""
     palette = ["#2563EB", "#F59E0B", "#EC4899", "#8B5CF6"]
     default_names = ["A1", "A2", "B1", "B2"] if mode == "doubles" else ["A1", "B1"]
 
-    near, far = _split_near_far_dets(first_frame_dets)
+    near, far = _split_near_far_dets(first_frame_dets, play_axis=play_axis)
     near.sort(key=lambda d: _det_quality_score(d, dims_m), reverse=True)
     far.sort(key=lambda d: _det_quality_score(d, dims_m), reverse=True)
 
     per_side = 2 if mode == "doubles" else 1
-    sort_x = lambda d: float(d["foot_court_m"][0]) if d.get("foot_court_m") is not None else float(d["foot_px"][0])
+    sort_x = lambda d: (
+        float(d["foot_court_m"][0])
+        if d.get("foot_court_m") is not None
+        else (play_axis.cross_pos(d["foot_px"][0], d["foot_px"][1]) if play_axis is not None else float(d["foot_px"][0]))
+    )
     chosen_near = sorted(near[:per_side], key=sort_x)
     chosen_far = sorted(far[:per_side], key=sort_x)
 
@@ -984,6 +1022,7 @@ def select_best_seed_frame_dets(
     mode: str = "doubles",
     dims_m: Optional[Dict[str, float]] = None,
     max_scan: int = 120,
+    play_axis: Optional[Any] = None,
 ) -> List[Dict[str, Any]]:
     """Scan frames to pick the frame with balanced, upright, well-separated near/far player coverage."""
     if not raw_frames:
@@ -1000,7 +1039,7 @@ def select_best_seed_frame_dets(
         dets = raw_frames[i_f]
         if not dets:
             continue
-        near_all, far_all = _split_near_far_dets(dets)
+        near_all, far_all = _split_near_far_dets(dets, play_axis=play_axis)
         near = sorted(near_all, key=lambda d: _det_quality_score(d, dims_m), reverse=True)[:per_side]
         far = sorted(far_all, key=lambda d: _det_quality_score(d, dims_m), reverse=True)[:per_side]
         chosen = near + far
@@ -1027,10 +1066,11 @@ def recover_missing_players_from_neighbors(
     neighbor_frames: List[List[Dict[str, Any]]],
     mode: str = "doubles",
     dims_m: Optional[Dict[str, float]] = None,
+    play_axis: Optional[Any] = None,
 ) -> List[Dict[str, Any]]:
     """Fill missing player slots in seed_dets using nearby sampled frames when occlusion hides one player."""
     per_side = 2 if mode == "doubles" else 1
-    near, far = _split_near_far_dets(seed_dets)
+    near, far = _split_near_far_dets(seed_dets, play_axis=play_axis)
     if len(near) >= per_side and len(far) >= per_side:
         return list(seed_dets)
 
@@ -1050,6 +1090,8 @@ def recover_missing_players_from_neighbors(
             for d in nf:
                 if use_court and d.get("foot_court_m") is not None:
                     is_near = float(d["foot_court_m"][1]) >= 6.7
+                elif play_axis is not None and d.get("foot_px") is not None:
+                    is_near = play_axis.signed_pos(d["foot_px"][0], d["foot_px"][1]) >= 0.0
                 elif d.get("foot_px") is not None:
                     is_near = float(d["foot_px"][1]) >= ref_split_y
                 else:
@@ -1098,9 +1140,16 @@ def _track_from_first_detection_px(
     stride_frames: int,
     *,
     exact_seed: bool = False,
+    play_axis: Optional[Any] = None,
+    mv_motion_model: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Dict[str, Dict[str, Any]]], int]:
-    """Track players purely in image-pixel space using damped velocity, scale-normalized distance, IoU & HSV."""
+    """Track players in image-pixel space along estimated play axis using damped vel, MV motion prior, IoU & HSV."""
     from scipy.optimize import linear_sum_assignment
+    from ai_core.multi_view import estimate_play_axis
+    from ai_core.player_motion import predict_next_px_pos
+
+    if play_axis is None:
+        play_axis = estimate_play_axis(frames_dets, 0, 0)
 
     first_dets = frames_dets[0] if exact_seed else next((fd for fd in frames_dets if fd), [])
     last_px: Dict[str, Tuple[float, float]] = {}
@@ -1148,22 +1197,23 @@ def _track_from_first_detection_px(
                 last_px[pid] = (cpx, cpy)
 
     pids = list(last_px.keys())
-    team_ys = {
-        t: sum(last_px[p][1] for p in pids if player_team[p] == t) / max(1, sum(1 for p in pids if player_team[p] == t))
+    team_s = {
+        t: sum(play_axis.signed_pos(last_px[p][0], last_px[p][1]) for p in pids if player_team[p] == t)
+        / max(1, sum(1 for p in pids if player_team[p] == t))
         for t in set(player_team.values())
     }
-    split_y = sum(team_ys.values()) / max(1, len(team_ys)) if len(team_ys) >= 2 else 400.0
+    split_s = sum(team_s.values()) / max(1, len(team_s)) if len(team_s) >= 2 else 0.0
     team_half: Dict[str, str] = {}
-    if len(team_ys) == 2:
-        t_list = sorted(team_ys.items(), key=lambda kv: kv[1])
+    if len(team_s) == 2:
+        t_list = sorted(team_s.items(), key=lambda kv: kv[1])
         team_half[t_list[0][0]] = "far"
         team_half[t_list[1][0]] = "near"
     else:
-        for t_k in team_ys:
-            team_half[t_k] = "near" if team_ys[t_k] >= split_y else "far"
+        for t_k in team_s:
+            team_half[t_k] = "near" if team_s[t_k] >= split_s else "far"
 
-    def _half_px(fy: float) -> str:
-        return "near" if fy >= split_y else "far"
+    def _half_px(fx: float, fy: float) -> str:
+        return "near" if play_axis.signed_pos(fx, fy) >= split_s else "far"
 
     ever_seen = {pid: False for pid in pids}
     last_seen = {pid: 0 for pid in pids}
@@ -1172,8 +1222,36 @@ def _track_from_first_detection_px(
     switches = 0
     saw_empty = False
 
+    def _commit_px(pid: str, det: Dict[str, Any], reset_kin: bool = False) -> None:
+        nonlocal switches
+        fx, fy = float(det["foot_px"][0]), float(det["foot_px"][1])
+        gap_s = max(1, f_idx - last_seen[pid])
+        px0, py0 = last_px[pid]
+        if reset_kin:
+            vel_px[pid] = (0.0, 0.0)
+        elif ever_seen[pid] and gap_s <= 4:
+            vx_n = (fx - px0) / gap_s
+            vy_n = (fy - py0) / gap_s
+            vel_px[pid] = (0.6 * vx_n + 0.4 * vel_px[pid][0], 0.6 * vy_n + 0.4 * vel_px[pid][1])
+        else:
+            vel_px[pid] = (0.0, 0.0)
+        if not reset_kin and ever_seen[pid] and math.hypot(fx - px0, fy - py0) > last_bh[pid] * 1.8:
+            switches += 1
+        ever_seen[pid] = True
+        last_seen[pid] = f_idx
+        last_px[pid] = (fx, fy)
+        if det.get("bbox_px"):
+            last_box[pid] = list(det["bbox_px"])
+            last_bh[pid] = max(50.0, float(det["bbox_px"][3] - det["bbox_px"][1]))
+        if init_anchor[pid].get("torso_sig") is None and det.get("torso_sig") is not None:
+            init_anchor[pid]["torso_sig"] = list(det["torso_sig"])
+        if init_anchor[pid].get("app_sig") is None and det.get("app_sig") is not None:
+            init_anchor[pid]["app_sig"] = det["app_sig"]
+        f_map[pid] = det
+
     for f_idx, f_dets in enumerate(frames_dets):
         f_map: Dict[str, Dict[str, Any]] = {}
+        used_d: set[int] = set()
         if not f_dets:
             saw_empty = True
             out.append(f_map)
@@ -1181,8 +1259,8 @@ def _track_from_first_detection_px(
 
         if saw_empty and len(team_half) == 2 and all(init_anchor[p].get("app_sig") or init_anchor[p].get("torso_sig") for p in pids):
             valid_f = [d for d in f_dets if d.get("foot_px")]
-            if any(_half_px(float(d["foot_px"][1])) == "near" for d in valid_f) and any(
-                _half_px(float(d["foot_px"][1])) == "far" for d in valid_f
+            if any(_half_px(float(d["foot_px"][0]), float(d["foot_px"][1])) == "near" for d in valid_f) and any(
+                _half_px(float(d["foot_px"][0]), float(d["foot_px"][1])) == "far" for d in valid_f
             ):
                 def _hyp_px(flipped: bool) -> float:
                     mat = np.full((len(pids), len(valid_f)), 1e3, dtype=np.float64)
@@ -1191,7 +1269,7 @@ def _track_from_first_detection_px(
                         if flipped:
                             eh = "far" if eh == "near" else "near"
                         for cj, dc in enumerate(valid_f):
-                            if _half_px(float(dc["foot_px"][1])) == eh:
+                            if _half_px(float(dc["foot_px"][0]), float(dc["foot_px"][1])) == eh:
                                 mat[ri, cj] = _sig_appearance_distance(init_anchor[p_id], dc)
                     rr, cc = linear_sum_assignment(mat)
                     cs = [float(mat[r, c]) for r, c in zip(rr, cc) if mat[r, c] < 100]
@@ -1216,6 +1294,16 @@ def _track_from_first_detection_px(
             pred_x = px0 + vx * min(gap_s, 5) * damp
             pred_y = py0 + vy * min(gap_s, 5) * damp
             bh_ref = max(60.0, last_bh[pid])
+            if mv_motion_model is not None and ever_seen[pid] and gap >= 3:
+                vel_ps = (vx * (30.0 / step_unit), vy * (30.0 / step_unit)) if (vx != 0.0 or vy != 0.0) else None
+                nn_px, _sig = predict_next_px_pos(
+                    mv_motion_model, (px0, py0), vel_ps, gap / 30.0, bh_ref, play_axis
+                )
+                w_nn = min(0.70, 0.25 * (gap_s - 1))
+                pred_x = (1.0 - w_nn) * pred_x + w_nn * nn_px[0]
+                pred_y = (1.0 - w_nn) * pred_y + w_nn * nn_px[1]
+
+            exp_h = team_half.get(player_team[pid], "near")
             for cj, det in enumerate(f_dets):
                 if not det.get("foot_px"):
                     continue
@@ -1226,37 +1314,53 @@ def _track_from_first_detection_px(
                 if min(dist_pred, dist_raw) > max_px:
                     continue
                 app_d = _sig_appearance_distance(init_anchor[pid], det)
+                det_h = _half_px(fx, fy)
+                cross_pen = 0.0
+                if det_h != exp_h and (dist_raw > 0.75 * bh_ref or gap_s > 3) and app_d >= 0.20:
+                    cross_pen = 2.4
                 iou_b = -0.8 * _bbox_iou(last_box[pid], det.get("bbox_px")) if (gap_s <= 3 and last_box[pid] and det.get("bbox_px")) else 0.0
                 norm_d = dist_pred / bh_ref
-                cost[ri, cj] = min(49.5, max(0.01, norm_d * 1.15 + app_d * 2.1 + iou_b))
+                cost[ri, cj] = min(49.5, max(0.01, norm_d * 1.15 + app_d * 2.1 + iou_b + cross_pen))
 
         r_ind, c_ind = linear_sum_assignment(cost)
         for ri, cj in zip(r_ind, c_ind):
             if cj < n_d and cost[ri, cj] < 50.0:
-                pid = pids[ri]
-                det = f_dets[int(cj)]
-                fx, fy = float(det["foot_px"][0]), float(det["foot_px"][1])
-                gap_s = max(1, f_idx - last_seen[pid])
+                used_d.add(int(cj))
+                _commit_px(pids[ri], f_dets[int(cj)])
+
+        # Unstick recovery pass when an occluded player reappears on their assigned half
+        recover_gap = max(2, int(round(6 / step_unit)))
+        unmatched = [
+            pid for pid in pids
+            if pid not in f_map
+            and (
+                (not ever_seen[pid] and (f_idx - last_seen[pid] >= 1 or f_idx == 0))
+                or (f_idx - last_seen[pid] >= recover_gap)
+            )
+        ]
+        if unmatched:
+            re_pairs: List[Tuple[float, str, int]] = []
+            for pid in unmatched:
                 px0, py0 = last_px[pid]
-                if ever_seen[pid] and gap_s <= 4:
-                    vx_n = (fx - px0) / gap_s
-                    vy_n = (fy - py0) / gap_s
-                    vel_px[pid] = (0.6 * vx_n + 0.4 * vel_px[pid][0], 0.6 * vy_n + 0.4 * vel_px[pid][1])
-                else:
-                    vel_px[pid] = (0.0, 0.0)
-                if ever_seen[pid] and math.hypot(fx - px0, fy - py0) > last_bh[pid] * 1.8:
-                    switches += 1
-                ever_seen[pid] = True
-                last_seen[pid] = f_idx
-                last_px[pid] = (fx, fy)
-                if det.get("bbox_px"):
-                    last_box[pid] = list(det["bbox_px"])
-                    last_bh[pid] = max(50.0, float(det["bbox_px"][3] - det["bbox_px"][1]))
-                if init_anchor[pid].get("torso_sig") is None and det.get("torso_sig") is not None:
-                    init_anchor[pid]["torso_sig"] = list(det["torso_sig"])
-                if init_anchor[pid].get("app_sig") is None and det.get("app_sig") is not None:
-                    init_anchor[pid]["app_sig"] = det["app_sig"]
-                f_map[pid] = det
+                bh_ref = max(60.0, last_bh[pid])
+                exp_h = team_half.get(player_team[pid], "near")
+                for cj, det in enumerate(f_dets):
+                    if cj in used_d or not det.get("foot_px"):
+                        continue
+                    fx, fy = float(det["foot_px"][0]), float(det["foot_px"][1])
+                    det_h = _half_px(fx, fy)
+                    if det_h != exp_h and len(team_half) == 2:
+                        continue
+                    d_norm = math.hypot(fx - px0, fy - py0) / bh_ref
+                    app_d = _sig_appearance_distance(init_anchor[pid], det) if ever_seen[pid] else 0.0
+                    re_pairs.append((d_norm * 0.45 + app_d * 1.8, pid, cj))
+            re_pairs.sort(key=lambda x: x[0])
+            for _sc, pid, cj in re_pairs:
+                if pid in f_map or cj in used_d:
+                    continue
+                used_d.add(cj)
+                _commit_px(pid, f_dets[cj], reset_kin=True)
+
         out.append(f_map)
     return out, switches
 
@@ -1268,6 +1372,9 @@ def assign_and_stitch_tracks(
     stride_frames: int = 1,
     *,
     anchor_index: Optional[int] = None,
+    motion_model: Optional[Dict[str, Any]] = None,
+    play_axis: Optional[Any] = None,
+    mv_motion_model: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Dict[str, Dict[str, Any]]], int]:
     """Bind identities at the selected keyframe and track in both directions."""
     has_court_coords = H is not None and any(
@@ -1275,28 +1382,32 @@ def assign_and_stitch_tracks(
     )
     if anchor_index is None:
         if has_court_coords:
-            return _track_from_first_detection(frames_dets, initial_players, H, stride_frames)
-        return _track_from_first_detection_px(frames_dets, initial_players, stride_frames)
+            return _track_from_first_detection(frames_dets, initial_players, H, stride_frames, motion_model=motion_model)
+        return _track_from_first_detection_px(
+            frames_dets, initial_players, stride_frames, play_axis=play_axis, mv_motion_model=mv_motion_model
+        )
     if not 0 <= anchor_index < len(frames_dets):
         raise ValueError("Khung gán VĐV nằm ngoài đoạn phân tích")
 
     if has_court_coords:
         forward, switches = _track_from_first_detection(
-            frames_dets[anchor_index:], initial_players, H, stride_frames, exact_seed=True
+            frames_dets[anchor_index:], initial_players, H, stride_frames, exact_seed=True, motion_model=motion_model
         )
         if anchor_index == 0:
             return forward, switches
         backward, backward_switches = _track_from_first_detection(
-            frames_dets[anchor_index::-1], initial_players, H, stride_frames, exact_seed=True
+            frames_dets[anchor_index::-1], initial_players, H, stride_frames, exact_seed=True, motion_model=motion_model
         )
         return backward[:0:-1] + forward, switches + backward_switches
     forward, switches = _track_from_first_detection_px(
-        frames_dets[anchor_index:], initial_players, stride_frames, exact_seed=True
+        frames_dets[anchor_index:], initial_players, stride_frames, exact_seed=True,
+        play_axis=play_axis, mv_motion_model=mv_motion_model,
     )
     if anchor_index == 0:
         return forward, switches
     backward, backward_switches = _track_from_first_detection_px(
-        frames_dets[anchor_index::-1], initial_players, stride_frames, exact_seed=True
+        frames_dets[anchor_index::-1], initial_players, stride_frames, exact_seed=True,
+        play_axis=play_axis, mv_motion_model=mv_motion_model,
     )
     return backward[:0:-1] + forward, switches + backward_switches
 
@@ -1308,9 +1419,11 @@ def _track_from_first_detection(
     stride_frames: int,
     *,
     exact_seed: bool = False,
+    motion_model: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Dict[str, Dict[str, Any]]], int]:
-    """Assign player IDs optimally via Hungarian matching + damped velocity prediction, IoU & torso signatures."""
+    """Assign player IDs optimally via Hungarian matching + damped velocity / PlayerMotionNet prior, IoU & HSV."""
     from scipy.optimize import linear_sum_assignment
+    from ai_core.player_motion import predict_next_court_pos
 
     first_dets = frames_dets[0] if exact_seed else next((fd for fd in frames_dets if fd), [])
     last_court_pos: Dict[str, Tuple[float, float]] = {}
@@ -1564,6 +1677,21 @@ def _track_from_first_detection(
                     dx_p *= 2.2 / p_norm
                     dy_p *= 2.2 / p_norm
                 pred_m = (prev_m[0] + dx_p, prev_m[1] + dy_p)
+                # Blend PlayerMotionNet tactical recovery prior across occlusion gaps >= 3 frames
+                if (
+                    motion_model is not None
+                    and ever_seen.get(pid)
+                    and gap >= 3
+                    and not (5.9 <= prev_m[1] <= 7.5)
+                ):
+                    dt_sec = gap / 30.0
+                    vel_mps = (vx * (30.0 / step_unit), vy * (30.0 / step_unit)) if (vx != 0.0 or vy != 0.0) else None
+                    nn_pred, _sigma = predict_next_court_pos(motion_model, prev_m, vel_mps, dt_sec)
+                    w_nn = min(0.75, 0.25 * (gap - 2))
+                    pred_m = (
+                        (1.0 - w_nn) * pred_m[0] + w_nn * nn_pred[0],
+                        (1.0 - w_nn) * pred_m[1] + w_nn * nn_pred[1],
+                    )
 
                 prev_px = last_foot_px.get(pid)
                 prev_box = last_bbox_px.get(pid)
@@ -1757,8 +1885,13 @@ def track_players_in_video(
         seed_dets = select_best_seed_frame_dets(raw_frames, mode=court_meta["mode"], dims_m=dims_m)
         initial_players = auto_init_players_from_detections(seed_dets, mode=court_meta["mode"], dims_m=dims_m)
 
+    motion_model = None
+    if detector_fn is None:
+        from ai_core.player_motion import default_motion_model_path, load_player_motion_model
+        motion_model = load_player_motion_model(default_motion_model_path(weights_dir))
+
     assigned_per_frame, id_switches = (
-        assign_and_stitch_tracks(raw_frames, initial_players, H) if initial_players else ([], 0)
+        assign_and_stitch_tracks(raw_frames, initial_players, H, motion_model=motion_model) if initial_players else ([], 0)
     )
     for f_idx, pmap in enumerate(assigned_per_frame):
         frames_out[f_idx]["players"] = pmap

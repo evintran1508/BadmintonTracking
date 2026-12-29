@@ -68,15 +68,41 @@ export function drawRoundedPanel(
   }
 }
 
-const SHOT_META: Record<string, { label: string; color: string; glow: [number, number, number]; core: string }> = {
-  Smash: { label: "SMASH", color: "#F97316", glow: [249, 115, 22], core: "#FEF08A" },
-  Net: { label: "NET", color: "#38BDF8", glow: [56, 189, 248], core: "#E0F2FE" },
-  Drop: { label: "DROP", color: "#67E8F9", glow: [56, 189, 248], core: "#E0F2FE" },
-  Drive: { label: "DRIVE", color: "#FACC15", glow: [250, 204, 21], core: "#FEF9C3" },
-  Clear: { label: "CLEAR", color: "#34D399", glow: [250, 204, 21], core: "#FEF9C3" },
-  Lift: { label: "LIFT", color: "#2DD4BF", glow: [45, 212, 191], core: "#CCFBF1" },
-  Serve: { label: "SERVE", color: "#FDE047", glow: [250, 204, 21], core: "#FEF9C3" },
+const SHUTTLE_HEX = "#FACC15";
+const SHUTTLE_RGB: [number, number, number] = [250, 204, 21];
+const SHUTTLE_CORE = "#FEF9C3";
+
+const SHOT_LABEL: Record<string, string> = {
+  Smash: "SMASH",
+  Net: "NET",
+  Drop: "DROP",
+  Drive: "DRIVE",
+  Clear: "CLEAR",
+  Lift: "LIFT",
+  Serve: "SERVE",
 };
+
+function drawBroadcastText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  fillStyle: string,
+  maxWidth?: number
+) {
+  ctx.save();
+  ctx.shadowColor = "rgba(0, 0, 0, 0.90)";
+  ctx.shadowBlur = 7;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 1.5;
+  ctx.fillStyle = fillStyle;
+  if (maxWidth !== undefined) {
+    ctx.fillText(text, x, y, maxWidth);
+  } else {
+    ctx.fillText(text, x, y);
+  }
+  ctx.restore();
+}
 
 // 13-joint compact pose topology: [0:nose, 1:Lsh, 2:Rsh, 3:Lel, 4:Rel, 5:Lwr, 6:Rwr, 7:Lhp, 8:Rhp, 9:Lkn, 10:Rkn, 11:Lak, 12:Rak]
 const POSE_BONES: ReadonlyArray<[number, number]> = [
@@ -174,64 +200,42 @@ export function renderOutOfRangeHud(
       const s = Math.floor(sec % 60);
       return `${m}:${String(s).padStart(2, "0")}`;
     };
-    const msg = `Ngoài đoạn đã phân tích (${fmt(startFrame / fps)} – ${fmt(endFrame / fps)})`;
+    const msg = `Ngoài đoạn đã phân tích · ${fmt(startFrame / fps)} - ${fmt(endFrame / fps)}`;
     ctx.save();
-    ctx.font = `600 ${Math.round(10 * u)}px "Be Vietnam Pro", sans-serif`;
-    const mw = Math.min(cw - 24, ctx.measureText(msg).width + 24 * u);
-    const mx = Math.round((cw - mw) / 2);
-    const my = Math.round(12 * u);
-    drawRoundedPanel(
-      ctx,
-      mx,
-      my,
-      mw,
-      Math.round(24 * u),
-      12 * u,
-      "rgba(2, 6, 23, 0.72)",
-      "rgba(250, 204, 21, 0.55)",
-      1.1
-    );
-    ctx.fillStyle = "#FEF08A";
-    ctx.fillText(msg, mx + 12 * u, my + 16 * u);
+    const scrim = ctx.createLinearGradient(0, 0, 0, Math.round(48 * u));
+    scrim.addColorStop(0.0, "rgba(2, 6, 23, 0.56)");
+    scrim.addColorStop(1.0, "rgba(2, 6, 23, 0.0)");
+    ctx.fillStyle = scrim;
+    ctx.fillRect(0, 0, cw, Math.round(48 * u));
+    ctx.font = `700 ${Math.round(11 * u)}px "Be Vietnam Pro", sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    drawBroadcastText(ctx, msg, cw * 0.5, Math.round(19 * u), "#FEF08A", cw - 24);
     ctx.restore();
   }
 
   if (layerState.courtMap !== false && isCalibrated && videoFrameIdx >= 0) {
     const isMobileStage = cw <= 420 && ch >= 750;
     const bottomPad = isMobileStage ? 132 : Math.round(72 * u);
-    const mapPanelW = Math.round(78 * u);
-    const mapPanelH = Math.round(134 * u);
-    const mapPanelX = cw - Math.round(12 * u) - mapPanelW;
-    const mapPanelY = ch - bottomPad - mapPanelH;
+    const cW = Math.round(62 * u);
+    const cH = Math.round(112 * u);
+    const cX = cw - Math.round(14 * u) - cW;
+    const cY = ch - bottomPad - cH;
     ctx.save();
-    drawRoundedPanel(
-      ctx,
-      mapPanelX,
-      mapPanelY,
-      mapPanelW,
-      mapPanelH,
-      10 * u,
-      "rgba(2, 6, 23, 0.60)",
-      "rgba(255, 255, 255, 0.16)",
-      1
-    );
-    ctx.fillStyle = "#CBD5E1";
-    ctx.font = `600 ${Math.round(7.5 * u)}px "Be Vietnam Pro", sans-serif`;
-    ctx.fillText("SÂN 2D", mapPanelX + 8 * u, mapPanelY + 12 * u);
-    const cPad = Math.round(7 * u);
-    const cX = mapPanelX + cPad;
-    const cY = mapPanelY + Math.round(18 * u);
-    const cW = mapPanelW - cPad * 2;
-    const cH = mapPanelH - Math.round(25 * u);
-    ctx.fillStyle = "rgba(6, 78, 59, 0.52)";
+    ctx.fillStyle = "rgba(6, 78, 59, 0.34)";
     ctx.fillRect(cX, cY, cW, cH);
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.35)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.55)";
+    ctx.lineWidth = 1;
     ctx.strokeRect(cX, cY, cW, cH);
     const netY = cY + cH * 0.5;
     ctx.beginPath();
     ctx.moveTo(cX, netY);
     ctx.lineTo(cX + cW, netY);
     ctx.stroke();
+    ctx.font = `700 ${Math.round(8.5 * u)}px "Be Vietnam Pro", sans-serif`;
+    ctx.textAlign = "right";
+    ctx.textBaseline = "bottom";
+    drawBroadcastText(ctx, "SÂN 2D", cX + cW, cY - Math.round(4 * u), "rgba(241,245,249,0.88)");
     ctx.restore();
   }
 }
@@ -390,11 +394,11 @@ export function renderHudFrame(
   const isSmashActive = Boolean(
     lastShot && lastShot.shot_type === "Smash" && lastShotAgeSec >= -0.02 && lastShotAgeSec <= 1.15
   );
-  const activeShotMeta = lastShot?.shot_type ? SHOT_META[lastShot.shot_type] : undefined;
+  const activeShotLabel = lastShot?.shot_type ? SHOT_LABEL[lastShot.shot_type] : undefined;
 
   const sampledPlayers = (matchData.players || []).map((p) => ({
     player: p,
-    color: playerColorMap[p.id] || p.color || "#34D399",
+    color: playerColorMap[p.id] || "#38BDF8",
     sample: samplePlayerAtTime(matchData.frames, p.id, fExact),
   }));
 
@@ -445,8 +449,8 @@ export function renderHudFrame(
 
       const isHitterRecent = Boolean(isRecentShot && lastShot?.player_id === p.id);
       const isStrikePulse = Boolean(lastShot?.player_id === p.id && lastShotAgeSec >= 0 && lastShotAgeSec <= 0.42);
-      const accentHex = isHitterRecent ? (activeShotMeta?.color || "#FACC15") : pColor;
-      const [nr, ng, nb] = liftNeonRgb(accentHex);
+      // Locked single player color throughout the video — intensity pulses on strike without changing hue.
+      const [nr, ng, nb] = liftNeonRgb(pColor);
       const pulse = 0.88 + 0.12 * Math.sin(tSec * (isHitterRecent ? 8.0 : 3.4));
       const spin = tSec * (isHitterRecent ? 3.8 : 2.1);
 
@@ -547,11 +551,10 @@ export function renderHudFrame(
         ctx.restore();
       }
 
-      // 6) Expanding racket-contact floor shockwave
+      // 6) Expanding racket-contact floor shockwave (keeps locked player color)
       if (isStrikePulse && lastShot) {
         const prog = clamp(lastShotAgeSec / 0.42, 0, 1);
         const ease = 1 - Math.pow(1 - prog, 3);
-        const [sr, sg, sb] = activeShotMeta?.glow || [250, 204, 21];
         const waveScale = 1.0 + 0.95 * ease;
         ctx.save();
         ctx.globalAlpha = 1 - prog;
@@ -561,8 +564,8 @@ export function renderHudFrame(
           ry * waveScale,
           0,
           Math.PI * 2,
-          Math.max(1.2, (3.6 - 2.2 * prog) * u),
-          `rgb(${sr}, ${sg}, ${sb})`
+          Math.max(1.2, (3.4 - 2.0 * prog) * u),
+          `rgb(${nr}, ${ng}, ${nb})`
         );
         ctx.restore();
       }
@@ -663,24 +666,21 @@ export function renderHudFrame(
           if (wpt) arcPts.push({ x: wpt[0], y: wpt[1], t: (steps - k) / steps });
         }
         if (arcPts.length >= 2) {
-          const [sr, sg, sb] = activeShotMeta?.glow || [250, 204, 21];
-          drawTaperedRibbon(ctx, arcPts, sx, sy, u, 3.8, [sr, sg, sb], activeShotMeta?.core || "#FEF9C3");
+          drawTaperedRibbon(ctx, arcPts, sx, sy, u, 3.6, SHUTTLE_RGB, SHUTTLE_CORE);
         }
       }
     }
   }
 
-  // 3. SHUTTLECOCK SILKY CATMULL-ROM RIBBON, MICRO-LOCK RETICLE & IMPACT SHOCKWAVE
+  // 3. SHUTTLECOCK SILKY CATMULL-ROM RIBBON, MICRO-LOCK RETICLE & IMPACT SHOCKWAVE (SINGLE FIXED AMBER COLOR)
   if (layerState.lockOn !== false && frame.court_visible !== false) {
     const shSample = sampleShuttleAtTime(matchData.frames, fExact);
     if (shSample?.visible) {
-      const ribbonRgb: [number, number, number] = isSmashActive
-        ? [249, 115, 22]
-        : activeShotMeta?.glow || [250, 204, 21];
-      const ribbonCore = isSmashActive ? "#FEF08A" : (activeShotMeta?.core || "#FEF9C3");
+      const ribbonRgb: [number, number, number] = SHUTTLE_RGB;
+      const ribbonCore = SHUTTLE_CORE;
       const ribbon = sampleShuttleRibbon(matchData.frames, fExact, isSmashActive ? 16 : 13, 5);
       if (ribbon.length >= 2) {
-        drawTaperedRibbon(ctx, ribbon, sx, sy, u, isSmashActive ? 6.2 : 4.8, ribbonRgb, ribbonCore);
+        drawTaperedRibbon(ctx, ribbon, sx, sy, u, isSmashActive ? 5.6 : 4.6, ribbonRgb, ribbonCore);
       }
 
       // Open-center micro-lock reticle (keeps the real shuttlecock clearly visible inside)
@@ -731,7 +731,7 @@ export function renderHudFrame(
           outSample && Math.hypot(outSample.vx, outSample.vy) > 0.5
             ? Math.atan2(outSample.vy * sy, outSample.vx * sx)
             : 0;
-        const [sr, sg, sb] = activeShotMeta?.glow || [250, 204, 21];
+        const [sr, sg, sb] = SHUTTLE_RGB;
 
         ctx.save();
         ctx.translate(hitPt[0] * sx, hitPt[1] * sy);
@@ -740,7 +740,7 @@ export function renderHudFrame(
         ctx.beginPath();
         ctx.ellipse(0, 0, (4 + 14 * ease) * u, (8 + 26 * ease) * u, 0, 0, Math.PI * 2);
         ctx.strokeStyle = `rgb(${sr}, ${sg}, ${sb})`;
-        ctx.lineWidth = Math.max(1.2, (3.0 - 2.0 * prog) * u);
+        ctx.lineWidth = Math.max(1.2, (2.8 - 1.8 * prog) * u);
         ctx.stroke();
 
         if (lastShot.shot_type === "Smash") {
@@ -751,7 +751,7 @@ export function renderHudFrame(
             ctx.beginPath();
             ctx.moveTo(Math.cos(ang) * d0, Math.sin(ang) * d0);
             ctx.lineTo(Math.cos(ang) * d1, Math.sin(ang) * d1);
-            ctx.strokeStyle = k % 2 === 0 ? "#FEF08A" : "#F97316";
+            ctx.strokeStyle = k % 2 === 0 ? SHUTTLE_CORE : SHUTTLE_HEX;
             ctx.lineWidth = Math.max(1.1, 1.8 * u);
             ctx.stroke();
           }
@@ -788,17 +788,18 @@ export function renderHudFrame(
       tags.set(p.id, { x, y, tSec, frame: fExact });
 
       const active = isRecentShot && lastShot?.player_id === p.id;
-      const diamondH = 7 * u;
-      const diamondHalf = 5 * u;
-      const labelH = 16 * u;
+      const diamondH = 6 * u;
+      const diamondHalf = 4.2 * u;
+      const labelH = 15 * u;
       const tipX = clamp(x * sx, diamondHalf + 2, cw - diamondHalf - 2);
-      const tipY = clamp(y * sy - 4 * u, labelH + diamondH + 4, ch - 4);
+      const tipY = clamp(y * sy - 4 * u, labelH + diamondH + 6, ch - 4);
       const arrowY = tipY - diamondH;
 
-      ctx.font = `700 ${Math.max(9, Math.round(10 * u))}px "Be Vietnam Pro", sans-serif`;
-      const labelW = Math.min(cw - 8, Math.max(28 * u, ctx.measureText(p.name).width + 14 * u));
+      const nameText = p.name.toUpperCase();
+      ctx.font = `800 ${Math.max(10.5, Math.round(11.5 * u))}px "Barlow Condensed", "Be Vietnam Pro", sans-serif`;
+      const labelW = Math.min(cw - 8, Math.max(24 * u, ctx.measureText(nameText).width + 8 * u));
       const labelY = arrowY - labelH;
-      const gap = 3 * u;
+      const gap = 4 * u;
       const preferredX = clamp(tipX - labelW / 2, 4, cw - labelW - 4);
       const nearby = placedLabels.filter((label) => Math.abs(label.y - labelY) < labelH + gap);
       const candidates = [preferredX, ...nearby.flatMap((label) => [label.x - labelW - gap, label.x + label.width + gap])];
@@ -809,43 +810,43 @@ export function renderHudFrame(
           .sort((a, b) => Math.abs(a - preferredX) - Math.abs(b - preferredX))[0] ?? preferredX;
       placedLabels.push({ x: labelX, y: labelY, width: labelW });
 
-      const accentEdge = active ? (activeShotMeta?.color || "#FACC15") : pColor;
-      drawRoundedPanel(ctx, labelX, labelY, labelW, labelH, 8 * u, "rgba(2, 6, 23, 0.78)", accentEdge, active ? 1.5 : 1);
-
-      // Glowing inverted diamond chevron pointer
+      // Borderless broadcast typography: crisp name + thin fixed-color underline + sleek downward triangle pointer
       const ax = clamp(tipX, labelX + diamondHalf, labelX + labelW - diamondHalf);
-      ctx.beginPath();
-      ctx.moveTo(ax, arrowY - 1.5 * u);
-      ctx.lineTo(ax + diamondHalf, arrowY + diamondH * 0.42);
-      ctx.lineTo(ax, tipY);
-      ctx.lineTo(ax - diamondHalf, arrowY + diamondH * 0.42);
-      ctx.closePath();
-      ctx.fillStyle = accentEdge;
-      ctx.fill();
-      ctx.strokeStyle = "#F8FAFC";
-      ctx.lineWidth = 0.8 * u;
-      ctx.stroke();
-
-      ctx.fillStyle = TEXT_MAIN;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(p.name, labelX + labelW / 2, labelY + labelH / 2 + 0.3 * u, labelW - 8 * u);
+      const textCy = labelY + labelH * 0.44;
+      ctx.save();
+      ctx.lineWidth = Math.max(2.6, 3.2 * u);
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = "rgba(2, 6, 23, 0.85)";
+      ctx.strokeText(nameText, labelX + labelW / 2, textCy, labelW);
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillText(nameText, labelX + labelW / 2, textCy, labelW);
+      ctx.restore();
 
-      // Floating rising shot callout micro-chip (0 <= ageSec <= 0.75)
-      if (lastShot?.player_id === p.id && lastShotAgeSec >= 0 && lastShotAgeSec <= 0.75 && activeShotMeta) {
+      const barW = Math.min(labelW - 2, Math.max(16 * u, labelW * 0.72));
+      ctx.fillStyle = pColor;
+      ctx.fillRect(labelX + (labelW - barW) / 2, arrowY - 2.2 * u, barW, active ? 2.4 * u : 1.8 * u);
+
+      ctx.beginPath();
+      ctx.moveTo(ax - diamondHalf * 0.85, arrowY);
+      ctx.lineTo(ax + diamondHalf * 0.85, arrowY);
+      ctx.lineTo(ax, tipY);
+      ctx.closePath();
+      ctx.fillStyle = pColor;
+      ctx.fill();
+
+      // Floating rising shot label (borderless crisp text, no rounded pill)
+      if (lastShot?.player_id === p.id && lastShotAgeSec >= 0 && lastShotAgeSec <= 0.75 && activeShotLabel) {
         const chipProg = clamp(lastShotAgeSec / 0.75, 0, 1);
         const rise = Math.pow(chipProg, 0.65) * 14 * u;
         const alpha = chipProg > 0.65 ? Math.max(0, (1 - chipProg) / 0.35) : 1;
         ctx.save();
         ctx.globalAlpha = alpha;
-        ctx.font = `800 ${Math.max(8, Math.round(9 * u))}px "Barlow Condensed", "Be Vietnam Pro", sans-serif`;
-        const chipW = Math.max(30 * u, ctx.measureText(activeShotMeta.label).width + 10 * u);
-        const chipH = 12.5 * u;
-        const chipX = clamp(labelX + labelW / 2 - chipW / 2, 4, cw - chipW - 4);
-        const chipY = Math.max(4, labelY - chipH - 3 * u - rise);
-        drawRoundedPanel(ctx, chipX, chipY, chipW, chipH, 6 * u, activeShotMeta.color, "#0F172A", 0.8);
-        ctx.fillStyle = "#0F172A";
-        ctx.fillText(activeShotMeta.label, chipX + chipW / 2, chipY + chipH / 2 + 0.3 * u);
+        ctx.font = `900 ${Math.max(10, Math.round(11 * u))}px "Barlow Condensed", "Be Vietnam Pro", sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "bottom";
+        drawBroadcastText(ctx, activeShotLabel, labelX + labelW / 2, Math.max(16, labelY - 2 * u - rise), SHUTTLE_HEX);
         ctx.restore();
       }
       drawn.playerTags = true;
@@ -853,77 +854,82 @@ export function renderHudFrame(
     ctx.restore();
   }
 
-  // 5. CONSOLIDATED TOP-CENTER GLASS BROADCAST PILL + SLEEK SMASH BANNER
+  // 5. BORDERLESS BWF-STYLE TOP BROADCAST TELEMETRY STRIP (NO ROUNDED PILL BOX)
   if (layerState.topBar !== false) {
     ctx.save();
+    const scrimH = Math.round(62 * u);
+    const topScrim = ctx.createLinearGradient(0, 0, 0, scrimH);
+    topScrim.addColorStop(0.0, "rgba(2, 6, 23, 0.62)");
+    topScrim.addColorStop(0.6, "rgba(2, 6, 23, 0.24)");
+    topScrim.addColorStop(1.0, "rgba(2, 6, 23, 0.0)");
+    ctx.fillStyle = topScrim;
+    ctx.fillRect(0, 0, cw, scrimH);
+
     const rallyElapsed = activeRally ? (idx - activeRally.start_frame) / fps : 0;
     const shotNumStr = String(pastShots.length).padStart(2, "0");
     const leftTxt = activeRally
-      ? `PHA ${String(activeRally.id).padStart(2, "0")} · ${rallyElapsed.toFixed(1)}s · ${shotNumStr}`
-      : `CHẠM ${shotNumStr}`;
+      ? `PHA ${String(activeRally.id).padStart(2, "0")}  ${rallyElapsed.toFixed(1)}S  #${shotNumStr}`
+      : `CHẠM #${shotNumStr}`;
     const hasSpeed = lastShot && lastShot.speed_kmh !== null && lastShot.speed_kmh !== undefined;
-    const speedTxt = hasSpeed && lastShot?.speed_kmh !== null ? `${Math.round(lastShot.speed_kmh)} km/h` : "—";
-    const shotLabel = activeShotMeta?.label ?? "—";
-    const hitterName = lastShot ? (playerMap[lastShot.player_id]?.name || "") : "";
+    const speedNumTxt = hasSpeed && lastShot?.speed_kmh !== null ? `${Math.round(lastShot.speed_kmh)}` : "—";
+    const speedUnitTxt = hasSpeed ? " KM/H" : "";
+    const shotLabel = activeShotLabel ?? "—";
+    const hitterName = lastShot ? (playerMap[lastShot.player_id]?.name || "").toUpperCase() : "";
     const midTxt = hitterName ? `${shotLabel} · ${hitterName}` : shotLabel;
+    const hitterColor = lastShot ? (playerColorMap[lastShot.player_id] || SHUTTLE_HEX) : SHUTTLE_HEX;
 
-    const pillH = Math.round(28 * u);
-    const topY = Math.round(10 * u);
-    ctx.font = `600 ${Math.round(9.5 * u)}px "Be Vietnam Pro", sans-serif`;
+    const topY = Math.round(11 * u);
+    const rowH = Math.round(22 * u);
+    const cyRow = topY + rowH * 0.5;
+    const sepGap = Math.round(11 * u);
+
+    ctx.font = `700 ${Math.round(10.5 * u)}px "Be Vietnam Pro", sans-serif`;
     const leftW = ctx.measureText(leftTxt).width;
-    ctx.font = `800 ${Math.round(10.5 * u)}px "Barlow Condensed", "Be Vietnam Pro", sans-serif`;
-    const midW = ctx.measureText(midTxt).width + 16 * u;
-    ctx.font = `700 ${Math.round(12 * u)}px "Barlow Condensed", sans-serif`;
-    const speedW = ctx.measureText(speedTxt).width;
+    ctx.font = `800 ${Math.round(15 * u)}px "Barlow Condensed", "Be Vietnam Pro", sans-serif`;
+    const midW = ctx.measureText(midTxt).width;
+    ctx.font = `800 ${Math.round(18 * u)}px "Barlow Condensed", sans-serif`;
+    const speedNumW = ctx.measureText(speedNumTxt).width;
+    ctx.font = `700 ${Math.round(10 * u)}px "Be Vietnam Pro", sans-serif`;
+    const speedUnitW = speedUnitTxt ? ctx.measureText(speedUnitTxt).width : 0;
 
-    const pillW = Math.min(cw - 16, Math.round(leftW + midW + speedW + 40 * u));
-    const pillX = Math.round((cw - pillW) / 2);
+    const totalW = Math.min(cw - 24, 3 * u + 7 * u + leftW + sepGap + 1 + sepGap + midW + sepGap + 1 + sepGap + speedNumW + speedUnitW);
+    let curX = Math.round((cw - totalW) * 0.5);
 
-    drawRoundedPanel(
-      ctx,
-      pillX,
-      topY,
-      pillW,
-      pillH,
-      Math.round(pillH / 2),
-      GLASS_BG,
-      isSmashActive ? "rgba(249, 115, 22, 0.85)" : GLASS_BORDER,
-      isSmashActive ? 1.6 : 1
-    );
+    // Thin vertical accent stripe in fixed hitter color (no box border)
+    ctx.fillStyle = hitterColor;
+    ctx.fillRect(curX, topY + 2 * u, Math.max(2, 2.6 * u), rowH - 4 * u);
+    curX += 3 * u + 7 * u;
 
     ctx.textBaseline = "middle";
     ctx.textAlign = "left";
-    const cyPill = topY + pillH / 2 + 0.5;
-    let curX = pillX + 12 * u;
 
     // Left: Rally & shot counter
-    ctx.font = `600 ${Math.round(9.2 * u)}px "Be Vietnam Pro", sans-serif`;
-    ctx.fillStyle = TEXT_MUTED;
-    ctx.fillText(leftTxt, curX, cyPill);
-    curX += leftW + 8 * u;
+    ctx.font = `700 ${Math.round(10.5 * u)}px "Be Vietnam Pro", sans-serif`;
+    drawBroadcastText(ctx, leftTxt, curX, cyRow, "rgba(226, 232, 240, 0.94)");
+    curX += leftW + sepGap;
 
-    // Divider
-    ctx.fillStyle = "rgba(255,255,255,0.18)";
-    ctx.fillRect(curX, topY + 6 * u, 1, pillH - 12 * u);
-    curX += 8 * u;
+    // Hairline vertical divider
+    ctx.fillStyle = "rgba(255, 255, 255, 0.36)";
+    ctx.fillRect(curX, topY + 4 * u, 1, rowH - 8 * u);
+    curX += 1 + sepGap;
 
-    // Center: Shot type badge
-    const badgeH = Math.round(18 * u);
-    const badgeY = Math.round(cyPill - badgeH / 2);
-    const badgeFill = activeShotMeta ? `${activeShotMeta.color}28` : "rgba(255,255,255,0.06)";
-    const badgeStroke = activeShotMeta ? activeShotMeta.color : "rgba(255,255,255,0.18)";
-    drawRoundedPanel(ctx, curX, badgeY, midW, badgeH, Math.round(badgeH / 2), badgeFill, badgeStroke, 0.9);
-    ctx.font = `800 ${Math.round(10.5 * u)}px "Barlow Condensed", "Be Vietnam Pro", sans-serif`;
-    ctx.fillStyle = activeShotMeta?.color ?? TEXT_MUTED;
-    ctx.textAlign = "center";
-    ctx.fillText(midTxt, curX + midW / 2, cyPill);
-    curX += midW + 8 * u;
+    // Center: Shot type & hitter (crisp bold uppercase, no background pill)
+    ctx.font = `800 ${Math.round(15 * u)}px "Barlow Condensed", "Be Vietnam Pro", sans-serif`;
+    drawBroadcastText(ctx, midTxt, curX, cyRow + 0.5 * u, isSmashActive ? SHUTTLE_HEX : "#FFFFFF");
+    curX += midW + sepGap;
 
-    // Right: Speed (or — when uncalibrated/null)
-    ctx.textAlign = "left";
-    ctx.font = `700 ${Math.round(12.5 * u)}px "Barlow Condensed", sans-serif`;
-    ctx.fillStyle = isSmashActive ? "#FEF08A" : (hasSpeed ? TEXT_MAIN : TEXT_MUTED);
-    ctx.fillText(speedTxt, curX, cyPill);
+    // Hairline vertical divider
+    ctx.fillStyle = "rgba(255, 255, 255, 0.36)";
+    ctx.fillRect(curX, topY + 4 * u, 1, rowH - 8 * u);
+    curX += 1 + sepGap;
+
+    // Right: Speed readout
+    ctx.font = `800 ${Math.round(18 * u)}px "Barlow Condensed", sans-serif`;
+    drawBroadcastText(ctx, speedNumTxt, curX, cyRow + 0.5 * u, hasSpeed ? "#FFFFFF" : "rgba(203, 213, 225, 0.72)");
+    if (speedUnitTxt) {
+      ctx.font = `700 ${Math.round(9.5 * u)}px "Be Vietnam Pro", sans-serif`;
+      drawBroadcastText(ctx, speedUnitTxt, curX + speedNumW, cyRow + 1.5 * u, "rgba(226, 232, 240, 0.88)");
+    }
 
     drawn.rallyTime = true;
     drawn.rallyCount = true;
@@ -932,32 +938,24 @@ export function renderHudFrame(
     drawn.shotSpeed = true;
     drawn.shuttleSpeed = true;
 
-    // Sleek Esports Smash Callout Banner below the top-center pill
+    // Clean borderless SMASH typographic sting beneath the top bar (no rounded pill)
     if (layerState.lockOn !== false && isSmashActive && lastShot) {
       const prog = clamp(lastShotAgeSec / 1.15, 0, 1);
-      const slideIn = prog < 0.14 ? (1 - prog / 0.14) * -10 * u : 0;
+      const slideIn = prog < 0.14 ? (1 - prog / 0.14) * -8 * u : 0;
       const alpha = prog > 0.78 ? Math.max(0, (1 - prog) / 0.22) : 1;
       const bText = hasSpeed && lastShot.speed_kmh !== null
-        ? `SMASH  ·  ${Math.round(lastShot.speed_kmh)} KM/H`
+        ? `SMASH  ${Math.round(lastShot.speed_kmh)} KM/H`
         : "SMASH";
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.font = `900 italic ${Math.round(14 * u)}px "Barlow Condensed", "Impact", sans-serif`;
-      const bw = Math.round(ctx.measureText(bText).width + 26 * u);
-      const bh = Math.round(22 * u);
-      const bx = Math.round((cw - bw) / 2);
-      const by = Math.round(topY + pillH + 6 * u + slideIn);
-      const grad = ctx.createLinearGradient(bx, by, bx + bw, by);
-      grad.addColorStop(0.0, "rgba(234, 88, 12, 0.92)");
-      grad.addColorStop(0.5, "rgba(249, 115, 22, 0.95)");
-      grad.addColorStop(1.0, "rgba(220, 38, 38, 0.92)");
-      drawRoundedPanel(ctx, bx, by, bw, bh, Math.round(bh / 2), undefined, "#FEF08A", 1.2);
-      ctx.fillStyle = grad;
-      ctx.fill();
-      ctx.fillStyle = "#FEF9C3";
+      ctx.font = `900 italic ${Math.round(18 * u)}px "Barlow Condensed", "Impact", sans-serif`;
       ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(bText, bx + bw / 2, by + bh / 2 + 0.5);
+      ctx.textBaseline = "top";
+      const syBanner = Math.round(topY + rowH + 5 * u + slideIn);
+      const tw = ctx.measureText(bText).width;
+      drawBroadcastText(ctx, bText, cw * 0.5, syBanner, SHUTTLE_HEX);
+      ctx.fillStyle = SHUTTLE_HEX;
+      ctx.fillRect(cw * 0.5 - tw * 0.5, syBanner + Math.round(19 * u), tw, Math.max(1.5, 2 * u));
       drawn.smashEffect = true;
       ctx.restore();
     }
@@ -965,45 +963,59 @@ export function renderHudFrame(
   }
 
   const isMobileStage = !forExport && cw <= 420 && ch >= 750;
-  const bottomPad = forExport ? Math.round(16 * u) : isMobileStage ? 132 : Math.round(72 * u);
+  const bottomPad = forExport ? Math.round(18 * u) : isMobileStage ? 132 : Math.round(74 * u);
 
-  // 6. BOTTOM-LEFT COMPACT TELEMETRY STRIP (ONLY WHEN COURT CALIBRATED)
+  // 6. BOTTOM-LEFT BORDERLESS TELEMETRY TYPOGRAPHY (ONLY WHEN COURT CALIBRATED)
   if (layerState.moveTable !== false && isCalibrated) {
     ctx.save();
     const players = matchData.players || [];
-    const rowH = Math.round(15.5 * u);
-    const boxW = Math.round(166 * u);
-    const boxH = Math.round(22 * u + players.length * rowH);
-    const boxX = Math.round(12 * u);
+    const rowH = Math.round(18 * u);
+    const boxW = Math.round(156 * u);
+    const boxH = Math.round(18 * u + players.length * rowH);
+    const boxX = Math.round(14 * u);
     const boxY = ch - bottomPad - boxH;
 
-    drawRoundedPanel(ctx, boxX, boxY, boxW, boxH, 9 * u, "rgba(2, 6, 23, 0.68)", GLASS_BORDER, 1);
-    ctx.fillStyle = TEXT_MUTED;
-    ctx.font = `600 ${Math.max(8, Math.round(8.2 * u))}px "Be Vietnam Pro", sans-serif`;
-    ctx.fillText("DI CHUYỂN & NĂNG LƯỢNG", boxX + 9 * u, boxY + 13 * u);
+    // Soft feathered corner scrim (full canvas clip so zero rectangle edge is ever visible)
+    const blScrim = ctx.createRadialGradient(
+      boxX + boxW * 0.28,
+      boxY + boxH * 0.72,
+      8 * u,
+      boxX + boxW * 0.42,
+      boxY + boxH * 0.55,
+      boxW * 1.05
+    );
+    blScrim.addColorStop(0.0, "rgba(2, 6, 23, 0.46)");
+    blScrim.addColorStop(0.55, "rgba(2, 6, 23, 0.20)");
+    blScrim.addColorStop(1.0, "rgba(2, 6, 23, 0.0)");
+    ctx.fillStyle = blScrim;
+    ctx.fillRect(0, 0, cw, ch);
+
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    ctx.font = `700 ${Math.max(8, Math.round(8.5 * u))}px "Be Vietnam Pro", sans-serif`;
+    drawBroadcastText(ctx, "DI CHUYỂN", boxX, boxY + 6 * u, "rgba(226, 232, 240, 0.85)");
+    ctx.fillStyle = "rgba(255, 255, 255, 0.28)";
+    ctx.fillRect(boxX, boxY + 13 * u, boxW, 1);
 
     players.forEach((p, idxP) => {
       const pf = frame.players?.[p.id];
-      const ry = boxY + 26 * u + idxP * rowH;
-      ctx.fillStyle = playerColorMap[p.id] || p.color || TEXT_MAIN;
-      ctx.beginPath();
-      ctx.arc(boxX + 11 * u, ry - 3 * u, 2.5 * u, 0, Math.PI * 2);
-      ctx.fill();
+      const ry = boxY + 24 * u + idxP * rowH;
+      const pCol = playerColorMap[p.id] || "#38BDF8";
+      ctx.fillStyle = pCol;
+      ctx.fillRect(boxX, ry - 5.5 * u, Math.max(2.2, 2.5 * u), 11 * u);
 
-      ctx.fillStyle = TEXT_MAIN;
-      ctx.font = `600 ${Math.max(9, Math.round(9.2 * u))}px "Be Vietnam Pro", sans-serif`;
-      ctx.fillText(p.name, boxX + 18 * u, ry);
+      ctx.font = `700 ${Math.max(10, Math.round(10.5 * u))}px "Be Vietnam Pro", sans-serif`;
+      drawBroadcastText(ctx, p.name, boxX + 8 * u, ry, "#FFFFFF", 56 * u);
 
       const kcalVal = pf?.kcal_cum !== null && pf?.kcal_cum !== undefined ? `${pf.kcal_cum.toFixed(1)} kcal` : "—";
-      ctx.fillStyle = TEXT_MUTED;
-      ctx.font = `500 ${Math.max(8.5, Math.round(8.8 * u))}px "Be Vietnam Pro", sans-serif`;
-      ctx.fillText(kcalVal, boxX + 68 * u, ry);
+      ctx.font = `500 ${Math.max(8.5, Math.round(9 * u))}px "Be Vietnam Pro", sans-serif`;
+      drawBroadcastText(ctx, kcalVal, boxX + 66 * u, ry, "rgba(226, 232, 240, 0.82)");
 
       const distVal = pf?.dist_cum_m !== null && pf?.dist_cum_m !== undefined ? `${pf.dist_cum_m.toFixed(1)}m` : "—";
-      ctx.fillStyle = TEXT_MAIN;
-      ctx.font = `700 ${Math.max(9, Math.round(9.2 * u))}px "Be Vietnam Pro", sans-serif`;
-      const dw = ctx.measureText(distVal).width;
-      ctx.fillText(distVal, boxX + boxW - dw - 9 * u, ry);
+      ctx.textAlign = "right";
+      ctx.font = `800 ${Math.max(11, Math.round(12.5 * u))}px "Barlow Condensed", sans-serif`;
+      drawBroadcastText(ctx, distVal, boxX + boxW, ry, "#FFFFFF");
+      ctx.textAlign = "left";
     });
 
     drawn.moveTable = true;
@@ -1011,40 +1023,34 @@ export function renderHudFrame(
     ctx.restore();
   }
 
-  // 7. BOTTOM-RIGHT HOLOGRAPHIC 2D RADAR (ONLY WHEN COURT CALIBRATED)
+  // 7. BOTTOM-RIGHT BORDERLESS 2D COURT RADAR (ONLY WHEN COURT CALIBRATED)
   if (layerState.courtMap !== false && frame.court_visible !== false && isCalibrated) {
     ctx.save();
-    const mapPanelW = Math.round(78 * u);
-    const mapPanelH = Math.round(134 * u);
-    const mapPanelX = cw - Math.round(12 * u) - mapPanelW;
-    const mapPanelY = ch - bottomPad - mapPanelH;
+    const cW = Math.round(64 * u);
+    const cH = Math.round(114 * u);
+    const cX = cw - Math.round(14 * u) - cW;
+    const cY = ch - bottomPad - cH;
 
-    drawRoundedPanel(ctx, mapPanelX, mapPanelY, mapPanelW, mapPanelH, 9 * u, "rgba(2, 6, 23, 0.62)", GLASS_BORDER, 1);
-    ctx.fillStyle = TEXT_MUTED;
-    ctx.font = `600 ${Math.round(7.5 * u)}px "Be Vietnam Pro", sans-serif`;
-    ctx.fillText("SÂN 2D", mapPanelX + 8 * u, mapPanelY + 12 * u);
+    ctx.textAlign = "right";
+    ctx.textBaseline = "bottom";
+    ctx.font = `800 ${Math.round(9 * u)}px "Barlow Condensed", "Be Vietnam Pro", sans-serif`;
+    drawBroadcastText(ctx, "SÂN 2D", cX + cW, cY - Math.round(4 * u), "rgba(255, 255, 255, 0.94)");
 
-    const cPad = Math.round(7 * u);
-    const cX = mapPanelX + cPad;
-    const cY = mapPanelY + Math.round(18 * u);
-    const cW = mapPanelW - cPad * 2;
-    const cH = mapPanelH - Math.round(25 * u);
-
-    ctx.fillStyle = "rgba(6, 78, 59, 0.62)";
+    ctx.fillStyle = "rgba(6, 78, 59, 0.40)";
     ctx.fillRect(cX, cY, cW, cH);
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.42)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.62)";
     ctx.lineWidth = 1;
     ctx.strokeRect(cX, cY, cW, cH);
 
     const netY = cY + cH * 0.5;
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.72)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.90)";
     ctx.beginPath();
     ctx.moveTo(cX, netY);
     ctx.lineTo(cX + cW, netY);
     ctx.stroke();
 
     const shortOff = (1.98 / 13.4) * cH;
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.24)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.30)";
     ctx.beginPath();
     ctx.moveTo(cX, netY - shortOff);
     ctx.lineTo(cX + cW, netY - shortOff);

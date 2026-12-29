@@ -54,6 +54,9 @@ jobs:
             tests.test_mock_generator \
             tests.test_players_tracker \
             tests.test_shots_detector \
+            tests.test_shot_classifier \
+            tests.test_training_pipelines \
+            tests.test_multiview_v2 \
             tests.test_shuttle_tracker \
             tests.test_uncalibrated_pipeline \
             tests.test_pipeline_and_backend \

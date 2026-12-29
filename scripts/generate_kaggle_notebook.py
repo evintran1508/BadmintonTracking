@@ -32,7 +32,7 @@ nb = {
                 "# Cell 1: Kiểm tra GPU & Cài đặt môi trường Python + Node.js 20 + FFmpeg + Tunnel\n",
                 "import torch, subprocess\n",
                 "print('GPU khả dụng:', torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')\n",
-                "!pip install -q ultralytics fastapi uvicorn python-multipart pyyaml scipy pydantic\n",
+                "!pip install -q ultralytics fastapi uvicorn python-multipart pyyaml scipy pydantic scikit-learn joblib\n",
                 "!apt-get update -qq && apt-get install -y -qq ffmpeg wget curl ca-certificates openssh-client\n",
                 "!curl -fsSL https://deb.nodesource.com/setup_20.x | bash - >/dev/null 2>&1 && apt-get install -y -qq nodejs\n",
                 "!wget -q -O /usr/local/bin/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 && chmod +x /usr/local/bin/cloudflared\n",

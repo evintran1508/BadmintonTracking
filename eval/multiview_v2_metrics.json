@@ -1,0 +1,242 @@
+{
+  "run_id": "training_run_2_multiview_v2",
+  "dataset": "ShuttleSet (real human-annotated BWF singles matches) projected via 3D pinhole cameras across 4 camera families",
+  "evaluation_scope": "Multi-angle 2D projected shuttle & player kinematics on 7 held-out BWF matches (NOT end-to-end raw video TrackNetV3 labels)",
+  "seed": 42,
+  "camera_families": [
+    "rear_broadcast",
+    "rear_low_club",
+    "oblique_corner",
+    "side_net"
+  ],
+  "split": {
+    "total_matches": 44,
+    "train_matches": 30,
+    "val_matches": 7,
+    "test_matches": 7,
+    "train_shot_samples": 80776,
+    "val_shot_samples": 20168,
+    "test_shot_samples_all_4_angles": 21144
+  },
+  "shot_classifier_v2": {
+    "feature_count": 28,
+    "feature_names": [
+      "is_first_in_rally",
+      "rally_pos_norm",
+      "is_overhead",
+      "cam_abs_ux",
+      "cam_abs_uy",
+      "cam_bh_ratio",
+      "flight_sec",
+      "chord_dist_bh",
+      "du_along_axis_bh",
+      "dv_cross_axis_bh",
+      "avg_speed_bh_ps",
+      "launch_speed_bh_ps",
+      "end_speed_bh_ps",
+      "speed_decay_ratio",
+      "launch_dy_bh_ps",
+      "chord_dy_bh",
+      "peak_rise_bh",
+      "apex_t_frac",
+      "strike_height_bh",
+      "receive_height_bh",
+      "hitter_net_dist_bh",
+      "landing_net_dist_bh",
+      "opp_net_dist_bh",
+      "opp_move_bh",
+      "prev_has_shot",
+      "prev_is_overhead",
+      "prev_flight_sec",
+      "prev_peak_rise_bh"
+    ],
+    "selected_ensemble_seq_weight": 0.7,
+    "val_hgb_macro_f1": 0.8461,
+    "val_ensemble_macro_f1": 0.8609,
+    "seq_training": {
+      "best_epoch": 4,
+      "best_val_macro_f1": 0.8606,
+      "train_sec": 514.5
+    },
+    "model_sizes_bytes": {
+      "shot_multiview_hgb_v2_joblib": 3730272,
+      "shot_multiview_seq_v2_pt": 952750
+    },
+    "overall_heur_v1": {
+      "accuracy": 0.359,
+      "macro_f1": 0.3474
+    },
+    "overall_ensemble_v2": {
+      "accuracy": 0.8438,
+      "macro_f1": 0.8395,
+      "weighted_f1": 0.8469,
+      "non_serve_6class": {
+        "accuracy": 0.8318,
+        "macro_f1": 0.8132,
+        "weighted_f1": 0.8354,
+        "samples": 19636
+      }
+    },
+    "per_camera_family": {
+      "rear_broadcast": {
+        "heur_v1_accuracy": 0.3521,
+        "heur_v1_macro_f1": 0.3454,
+        "hgb_v2_accuracy": 0.8212,
+        "hgb_v2_macro_f1": 0.812,
+        "seq_v2_accuracy": 0.836,
+        "seq_v2_macro_f1": 0.8347,
+        "ensemble_accuracy": 0.8428,
+        "ensemble_macro_f1": 0.8401,
+        "non_serve_6class": {
+          "accuracy": 0.8307,
+          "macro_f1": 0.8139,
+          "weighted_f1": 0.8353,
+          "samples": 4909
+        }
+      },
+      "rear_low_club": {
+        "heur_v1_accuracy": 0.3638,
+        "heur_v1_macro_f1": 0.3798,
+        "hgb_v2_accuracy": 0.7874,
+        "hgb_v2_macro_f1": 0.783,
+        "seq_v2_accuracy": 0.8004,
+        "seq_v2_macro_f1": 0.8022,
+        "ensemble_accuracy": 0.8076,
+        "ensemble_macro_f1": 0.8072,
+        "non_serve_6class": {
+          "accuracy": 0.7928,
+          "macro_f1": 0.7755,
+          "weighted_f1": 0.7997,
+          "samples": 4909
+        }
+      },
+      "oblique_corner": {
+        "heur_v1_accuracy": 0.3691,
+        "heur_v1_macro_f1": 0.3378,
+        "hgb_v2_accuracy": 0.8201,
+        "hgb_v2_macro_f1": 0.8106,
+        "seq_v2_accuracy": 0.8439,
+        "seq_v2_macro_f1": 0.84,
+        "ensemble_accuracy": 0.8454,
+        "ensemble_macro_f1": 0.8391,
+        "non_serve_6class": {
+          "accuracy": 0.8336,
+          "macro_f1": 0.8127,
+          "weighted_f1": 0.8366,
+          "samples": 4909
+        }
+      },
+      "side_net": {
+        "heur_v1_accuracy": 0.3509,
+        "heur_v1_macro_f1": 0.2764,
+        "hgb_v2_accuracy": 0.8543,
+        "hgb_v2_macro_f1": 0.8446,
+        "seq_v2_accuracy": 0.8748,
+        "seq_v2_macro_f1": 0.8684,
+        "ensemble_accuracy": 0.8793,
+        "ensemble_macro_f1": 0.8724,
+        "non_serve_6class": {
+          "accuracy": 0.87,
+          "macro_f1": 0.8516,
+          "weighted_f1": 0.8701,
+          "samples": 4909
+        }
+      }
+    },
+    "per_class": {
+      "Clear": {
+        "precision": 0.8987,
+        "recall": 0.9158,
+        "f1": 0.9072,
+        "support": 1996
+      },
+      "Drive": {
+        "precision": 0.5755,
+        "recall": 0.6393,
+        "f1": 0.6057,
+        "support": 2664
+      },
+      "Drop": {
+        "precision": 0.7126,
+        "recall": 0.831,
+        "f1": 0.7672,
+        "support": 2148
+      },
+      "Lift": {
+        "precision": 0.8301,
+        "recall": 0.8534,
+        "f1": 0.8416,
+        "support": 3704
+      },
+      "Net": {
+        "precision": 0.9626,
+        "recall": 0.8877,
+        "f1": 0.9236,
+        "support": 6752
+      },
+      "Serve": {
+        "precision": 0.9947,
+        "recall": 1.0,
+        "f1": 0.9974,
+        "support": 1508
+      },
+      "Smash": {
+        "precision": 0.8888,
+        "recall": 0.785,
+        "f1": 0.8337,
+        "support": 2372
+      }
+    }
+  },
+  "player_motion_v2": {
+    "best_epoch": 19,
+    "train_sec": 14.24,
+    "model_size_bytes": 25538,
+    "overall": {
+      "static_hold_mean_bh": 0.7713,
+      "const_vel_mean_bh": 0.7598,
+      "mv_motion_net_mean_bh": 0.5537,
+      "mv_motion_net_within_0_5bh": 0.525,
+      "samples": 19148
+    },
+    "per_camera_family": {
+      "rear_broadcast": {
+        "static_hold_mean_bh": 0.7381,
+        "const_vel_mean_bh": 0.7296,
+        "mv_motion_net_mean_bh": 0.6165,
+        "mv_motion_net_within_0_5bh": 0.3963,
+        "samples": 4787
+      },
+      "rear_low_club": {
+        "static_hold_mean_bh": 0.6136,
+        "const_vel_mean_bh": 0.6074,
+        "mv_motion_net_mean_bh": 0.5699,
+        "mv_motion_net_within_0_5bh": 0.4748,
+        "samples": 4787
+      },
+      "oblique_corner": {
+        "static_hold_mean_bh": 0.7972,
+        "const_vel_mean_bh": 0.7834,
+        "mv_motion_net_mean_bh": 0.5578,
+        "mv_motion_net_within_0_5bh": 0.5672,
+        "samples": 4787
+      },
+      "side_net": {
+        "static_hold_mean_bh": 0.9362,
+        "const_vel_mean_bh": 0.9185,
+        "mv_motion_net_mean_bh": 0.4706,
+        "mv_motion_net_within_0_5bh": 0.6618,
+        "samples": 4787
+      }
+    }
+  },
+  "test_match_ids": [
+    "Anders_Antonsen_Viktor_Axelsen_HSBC_BWF_WORLD_TOUR_FINALS_2020_Finals",
+    "Evgeniya_Kosetskaya_Michelle_Li_HSBC_BWF_WORLD_TOUR_FINALS_2020_QuarterFinals",
+    "Kento_MOMOTA_CHOU_Tien_Chen_Fuzhou_Open_2019_Finals",
+    "Kento_MOMOTA_Viktor_AXELSEN_Malaysia_Masters_2020_Finals",
+    "Viktor_Axelsen_Hans-Kristian_Solberg_VIittinghus_TOYOTA_THAILAND_OPEN_2021_Finals",
+    "Viktor_Axelsen_Jonatan_Christie_YONEX_Thailand_Open_2021_QuarterFinals",
+    "Viktor_Axelsen_Ng_Ka_Long_Angus_YONEX_Thailand_Open_2021_Finals"
+  ]
+}

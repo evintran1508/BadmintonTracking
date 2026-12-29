@@ -24,10 +24,24 @@ from ai_core.players import (
     detect_match_mode_from_frames,
     detect_players_yolo_batch,
     filter_court_player_detections,
+    filter_image_player_detections,
     is_closeup_cut_frame,
     recover_missing_players_from_neighbors,
     require_yolo_pose_model,
     select_best_seed_frame_dets,
+)
+from ai_core.multi_view import estimate_play_axis, suppress_static_spectators, validate_auto_homography
+from ai_core.player_motion import (
+    default_motion_model_path,
+    default_multiview_motion_model_path,
+    load_multiview_player_motion_model,
+    load_player_motion_model,
+)
+from ai_core.shot_classifier import (
+    default_model_path,
+    default_multiview_model_path,
+    load_multiview_shot_classifier,
+    load_shot_classifier,
 )
 from ai_core.shots import detect_shots_and_rallies
 from ai_core.shuttle import TRACKNET_H, TRACKNET_W, require_tracknet_weights, track_shuttle_in_video
@@ -415,26 +429,61 @@ def run_pipeline(
         raise ValueError("Video contains 0 readable frames")
 
     t_stitch_start = time.perf_counter()
+    if keyframe_raw_unfiltered and player_detector_fn is None:
+        keyframe_raw_unfiltered = suppress_static_spectators(keyframe_raw_unfiltered, vw, vh)
+    play_axis = estimate_play_axis(keyframe_raw_unfiltered, vw, vh) if keyframe_raw_unfiltered else None
+
+    # Validate auto-detected rear-view homography against observed player cloud (reject on side-view!)
+    if (
+        calibrated
+        and len(raw_calib_pts) < 4
+        and play_axis is not None
+        and keyframe_raw_unfiltered
+        and not validate_auto_homography(H, dims_m, keyframe_raw_unfiltered, play_axis, vw, vh, mode=resolved_mode)
+    ):
+        calibrated = False
+        court_meta = None
+        H = None
+        H_inv = None
+        dims_m = None
+
     if req_mode == "auto" and keyframe_raw_unfiltered:
         sample_step_m = max(1, len(keyframe_raw_unfiltered) // 12)
-        mode_res = detect_match_mode_from_frames(keyframe_raw_unfiltered[::sample_step_m], H, dims_m, vh, vw)
+        mode_res = detect_match_mode_from_frames(
+            keyframe_raw_unfiltered[::sample_step_m], H, dims_m, vh, vw, play_axis=play_axis
+        )
         if mode_res.get("frames_evaluated", 0) > 0:
             resolved_mode = mode_res["mode"]
             if resolved_mode == "singles" and calibrated and court_meta and court_meta.get("mode") == "doubles":
                 try:
                     pts_s = adapt_calib_points_for_singles(court_meta["calib_points"], frame_bgr=auto_best_frame_bgr)
                     cand_s = calibrate_court(pts_s, mode="singles")
-                    if float(cand_s.get("reproj_error_m", 999.0)) <= 0.30:
+                    if float(cand_s.get("reproj_error_m", 999.0)) <= 0.30 and (
+                        play_axis is None
+                        or len(raw_calib_pts) >= 4
+                        or validate_auto_homography(
+                            np.array(cand_s["homography_img_to_court"], dtype=np.float64).reshape(3, 3),
+                            cand_s["dims_m"], keyframe_raw_unfiltered, play_axis, vw, vh, mode="singles"
+                        )
+                    ):
                         court_meta = cand_s
                         H = np.array(court_meta["homography_img_to_court"], dtype=np.float64).reshape(3, 3)
                         H_inv = np.linalg.inv(H)
                         dims_m = court_meta["dims_m"]
                 except Exception:
                     pass
-            keyframe_raw = [
-                [dict(item) for item in filter_court_player_detections(raw_d, H, dims_m, vh, vw, mode=resolved_mode)]
-                for raw_d in keyframe_raw_unfiltered
+    if keyframe_raw_unfiltered and (not calibrated or req_mode == "auto"):
+        keyframe_raw = [
+            [
+                dict(item)
+                for item in (
+                    filter_court_player_detections(raw_d, H, dims_m, vh, vw, mode=resolved_mode)
+                    if (H is not None and dims_m is not None)
+                    else filter_image_player_detections(raw_d, vh, vw, mode=resolved_mode, play_axis=play_axis)
+                )
             ]
+            for raw_d in keyframe_raw_unfiltered
+        ]
 
     # Only extend close-up detection between two consecutive samples with evidence.
     closeup_frames = set(closeup_keyframes)
@@ -448,21 +497,27 @@ def run_pipeline(
             raise ValueError("Khung gán VĐV nằm ngoài đoạn phân tích. Hãy chọn đoạn dài hơn hoặc gán lại VĐV.")
         anchor_index = keyframe_indices.index(anchor_offset)
     if not initial_players and keyframe_raw:
-        seed_dets = select_best_seed_frame_dets(keyframe_raw, mode=resolved_mode, dims_m=dims_m)
+        seed_dets = select_best_seed_frame_dets(keyframe_raw, mode=resolved_mode, dims_m=dims_m, play_axis=play_axis)
         anchor_index = next(i for i, dets in enumerate(keyframe_raw) if dets is seed_dets)
         lo_n = max(0, anchor_index - 15)
         hi_n = min(len(keyframe_raw), anchor_index + 16)
         merged_seed = recover_missing_players_from_neighbors(
-            seed_dets, keyframe_raw[lo_n:hi_n], mode=resolved_mode, dims_m=dims_m
+            seed_dets, keyframe_raw[lo_n:hi_n], mode=resolved_mode, dims_m=dims_m, play_axis=play_axis
         )
         initial_players = auto_init_players_from_detections(
-            merged_seed, mode=resolved_mode, dims_m=dims_m, fill_missing=False
+            merged_seed, mode=resolved_mode, dims_m=dims_m, fill_missing=False, play_axis=play_axis
         )
 
     report_progress(56, f"Đang ghép nối vị trí người chơi ({total_frames} khung)...")
+    motion_model = None
+    mv_motion_model = None
+    if player_detector_fn is None:
+        motion_model = load_player_motion_model(default_motion_model_path(weights_dir))
+        mv_motion_model = load_multiview_player_motion_model(default_multiview_motion_model_path(weights_dir))
     if initial_players:
         kf_assigned, _switches = assign_and_stitch_tracks(
-            keyframe_raw, initial_players, H, stride_frames=eff_stride, anchor_index=anchor_index
+            keyframe_raw, initial_players, H, stride_frames=eff_stride, anchor_index=anchor_index,
+            motion_model=motion_model, play_axis=play_axis, mv_motion_model=mv_motion_model,
         )
         assigned_per_frame = _interpolate_assigned_tracks(
             kf_assigned, keyframe_indices, total_frames, frozenset(closeup_frames)
@@ -495,7 +550,19 @@ def run_pipeline(
     tracknet_sec = time.perf_counter() - t_tracknet_start
     t_shots_start = time.perf_counter()
     player_frames_wrapped = [{"i": i, "players": assigned_per_frame[i]} for i in range(total_frames)]
-    report_progress(95, "Đang tổng hợp các pha cầu...")
+    shot_clf = None
+    mv_shot_clf = None
+    if shuttle_detector_fn is None:
+        shot_clf = load_shot_classifier(default_model_path(weights_dir))
+        mv_shot_clf = load_multiview_shot_classifier(default_multiview_model_path(weights_dir))
+        active_name = (
+            mv_shot_clf.get("model_name", "MultiView_v2")
+            if (H is None and mv_shot_clf is not None)
+            else (shot_clf.get("model_name", "model") if shot_clf is not None else "quy tắc hình học Tầng 1")
+        )
+        report_progress(95, f"Đang tổng hợp các pha cầu ({active_name})...")
+    else:
+        report_progress(95, "Đang tổng hợp các pha cầu...")
     shots, rallies = detect_shots_and_rallies(
         shuttle_frames,
         player_frames_wrapped,
@@ -503,6 +570,11 @@ def run_pipeline(
         fps=fps,
         frame_h=vh,
         player_teams={p["id"]: p["team"] for p in initial_players},
+        shot_classifier=shot_clf,
+        court_width_m=float(dims_m["width"]) if dims_m else 6.1,
+        court_length_m=float(dims_m["length"]) if dims_m else 13.4,
+        play_axis=play_axis,
+        multiview_classifier=mv_shot_clf,
     )
 
     shot_frames_by_player: Dict[str, List[int]] = {}
@@ -594,7 +666,7 @@ def run_pipeline(
             }
         )
 
-    distinct_palette = ["#2563EB", "#F59E0B", "#EC4899", "#8B5CF6"]
+    distinct_palette = ["#38BDF8", "#F97316", "#F43F5E", "#A78BFA"]
     players_meta = []
     for p_idx, p in enumerate(initial_players):
         # Ensure each player has a unique readable color even if caller supplied duplicate team colors
