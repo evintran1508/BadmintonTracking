@@ -1,5 +1,5 @@
 # Stage 1: Build React + Vite SPA and headless HUD renderer bundle
-FROM node:20-slim AS frontend-builder
+FROM node:24-slim AS frontend-builder
 WORKDIR /build/frontend
 COPY frontend/package*.json ./
 RUN npm ci
@@ -46,7 +46,7 @@ CMD ["uvicorn", "backend.app:app", "--host", "0.0.0.0", "--port", "8000"]
 
 # Stage 5: Dedicated Redis/RQ AI Worker (with Node.js for headless HUD MP4 export)
 FROM python-base AS worker
-RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/*
 COPY frontend/package*.json /app/frontend/

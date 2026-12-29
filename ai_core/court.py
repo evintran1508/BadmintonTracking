@@ -471,7 +471,7 @@ def score_court_corners(
         return -1.0
     ang_far = math.degrees(math.atan2(float(far_right[1] - far_left[1]), float(far_right[0] - far_left[0])))
     ang_near = math.degrees(math.atan2(float(near_right[1] - near_left[1]), float(near_right[0] - near_left[0])))
-    if abs(ang_far) > 42.0 or abs(ang_near) > 42.0 or abs(ang_far - ang_near) > 32.0:
+    if abs(ang_far) > 42.0 or abs(ang_near) > 42.0 or abs(ang_far - ang_near) > 38.0:
         return -1.0
     avg_dy = 0.5 * (float(near_left[1] - far_left[1]) + float(near_right[1] - far_right[1]))
     # Reject sideways net-post views whose horizontal span dwarfs court depth
