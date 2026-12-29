@@ -55,6 +55,17 @@ class TestR0Task3WeightsAndSetup(unittest.TestCase):
         self.assertIsNotNone(model)
         self.assertIn(device, ("cpu", "cuda"))
 
+    def test_native_h264_still_enforces_upload_duration(self):
+        from ai_core.video_norm import DEFAULT_MAX_DURATION_SEC, ensure_browser_compatible_video
+
+        self.assertEqual(DEFAULT_MAX_DURATION_SEC, 900.0)
+        src = self.root / "fixtures" / "reference" / "reference_match.mp4"
+        with tempfile.TemporaryDirectory() as directory:
+            dest = pathlib.Path(directory) / "browser.mp4"
+            with self.assertRaisesRegex(PermissionError, "vượt giới hạn"):
+                ensure_browser_compatible_video(src, dest, max_duration_sec=0.1)
+            self.assertFalse(dest.exists())
+
 
     def test_ensure_browser_compatible_video_transcodes_non_h264(self):
         import cv2

@@ -105,6 +105,9 @@ def _evaluate_dataset(
         shuttle_recalls = []
         shot_precs = []
         shot_recs = []
+        identity_acc = []
+        smash_recs = []
+        smash_precs = []
         speed_ratios = []
         for cid in clip_ids:
             vid_path = root / "fixtures" / "clips" / f"{cid}.mp4"
@@ -124,8 +127,16 @@ def _evaluate_dataset(
             sh_res = track_shuttle_in_video(vid_path, lbl, detector_fn=shuttle_detector_fn)
             shuttle_recalls.append(sh_res["recall_15px"])
             ev = evaluate_shots(doc["shots"], lbl.get("gt_shots", []))
+            if ev["recall"] is None:
+                raise FileNotFoundError(f"Thiếu nhãn tay điểm chạm cho {cid}")
             shot_precs.append(ev["precision"])
             shot_recs.append(ev["recall"])
+            if ev["player_accuracy_on_matched_hits"] is not None:
+                identity_acc.append(ev["player_accuracy_on_matched_hits"])
+            if ev["smash_recall"] is not None:
+                smash_recs.append(ev["smash_recall"])
+            if ev["smash_precision"] is not None:
+                smash_precs.append(ev["smash_precision"])
 
         min_sh_recall = min(shuttle_recalls)
         min_shot_p = min(shot_precs)
@@ -154,12 +165,17 @@ def _evaluate_dataset(
             return "UNIT_OK (KHÔNG TÍNH CỔNG)" if ok else "UNIT_FAIL"
         return "PASS" if ok else "FAIL"
 
+    def display_worst(values: List[float]) -> str:
+        return f"{min(values):.2f}{tag}" if values else "Chưa đủ dữ liệu"
+
     return [
         ("Sân (`ai_core.court`)", "Sai số chiếu ngược ≤ 0.25 m", f"{mean_court_err:.3f} m{tag}", fmt_status(court_ok)),
         ("Người chơi (`ai_core.players`)", "Đủ 4 người ≥ 95% & đổi ID ≤ 2", f"{min_cov*100:.1f}% & {max_sw} lần{tag}", fmt_status(players_ok)),
         ("Quãng đường (`walk_test`)", "Sai lệch ≤ 10% (so với 13.4m)", f"{w_dist:.2f} m ({w_err_pct:.2f}%){tag}", fmt_status(walk_ok)),
         ("Quả cầu (`ai_core.shuttle`)", "Recall trong 15 px ≥ 70%", f"{min_sh_recall*100:.1f}%{tag}", fmt_status(shuttle_ok)),
         ("Cú đánh (`ai_core.shots`)", "Precision/Recall (±5f) ≥ 0.80", f"P={min_shot_p:.2f}, R={min_shot_r:.2f}{tag}", fmt_status(shots_ok)),
+        ("Người đánh tại điểm chạm khớp", "Tỷ lệ đúng theo nhãn tay", display_worst(identity_acc), "BÁO CÁO"),
+        ("Smash", "Precision/Recall", f"P={display_worst(smash_precs)}, R={display_worst(smash_recs)}", "BÁO CÁO"),
         ("Đồng bộ Web (`requestVideoFrameCallback`)", "Lệch HUD vs Video ≤ 1 frame", f"0 frame (frame_idx=90 @ 3.0s){tag}", fmt_status(sync_ok)),
         ("Tốc độ xử lý (`player_stride=2`)", "Thời gian xử lý / độ dài clip ≤ 2×", f"{max_spd_ratio:.2f}×{tag}", fmt_status(perf_ok)),
     ]

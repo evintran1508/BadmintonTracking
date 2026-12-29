@@ -33,15 +33,17 @@ class TestPipelineAndBackend(unittest.TestCase):
         self.assertEqual(val_res.returncode, 0, msg=val_res.stderr + val_res.stdout)
 
     def test_backend_upload_413_and_job_lifecycle_and_delete(self):
-        from backend.app import create_app
+        import backend.app as backend_app
+        from unittest import mock
 
+        self.assertEqual(backend_app.MAX_DURATION_SEC, 900.0)
         root = pathlib.Path(__file__).resolve().parent.parent
         syn_pipeline = functools.partial(
             run_pipeline,
             player_detector_fn=detect_synthetic_players,
             shuttle_detector_fn=detect_synthetic_shuttle,
         )
-        client = TestClient(create_app(storage_dir=root / "out" / "test_backend", pipeline_fn=syn_pipeline))
+        client = TestClient(backend_app.create_app(storage_dir=root / "out" / "test_backend", pipeline_fn=syn_pipeline))
 
         res_413 = client.post(
             "/api/jobs",
@@ -49,6 +51,15 @@ class TestPipelineAndBackend(unittest.TestCase):
             data={"calib_json": "{}", "declared_size_mb": "350"},
         )
         self.assertEqual(res_413.status_code, 413)
+
+        vid_bytes = (root / "fixtures" / "clips" / "synthetic_dev_01.mp4").read_bytes()
+        with mock.patch.object(backend_app, "MAX_DURATION_SEC", 0.1):
+            dur_413 = client.post(
+                "/api/jobs",
+                files={"video": ("too_long.mp4", vid_bytes, "video/mp4")},
+                data={"calib_json": "{}"},
+            )
+        self.assertEqual(dur_413.status_code, 413)
 
         bad_res = client.post(
             "/api/jobs",
@@ -65,7 +76,6 @@ class TestPipelineAndBackend(unittest.TestCase):
         cancel_res = client.post(f"/api/jobs/{bad_job['job_id']}/cancel")
         self.assertEqual(cancel_res.json()["status"], "CANCELLED")
 
-        vid_bytes = (root / "fixtures" / "clips" / "synthetic_dev_01.mp4").read_bytes()
         calib_str = (root / "fixtures" / "labels" / "synthetic_dev_01.json").read_text(encoding="utf-8")
         ok_res = client.post(
             "/api/jobs",

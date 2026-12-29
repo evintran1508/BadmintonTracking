@@ -105,6 +105,7 @@ def compute_session_analytics(
     fps = float(doc.get("video", {}).get("fps") or 30.0)
     duration_sec = float(doc.get("video", {}).get("duration_sec") or 0.0)
     court = doc.get("court") or {}
+    calibrated = court.get("calibrated") is not False and bool(court.get("homography_img_to_court"))
     dims_m = court.get("dims_m") or {"width": 6.1, "length": 13.4, "net_y": 6.7}
     reproj_err = court.get("reproj_error_m")
     players = doc.get("players") or []
@@ -188,7 +189,8 @@ def compute_session_analytics(
     # Nhóm B: Player movement, shot types, attack/defense
     shot_dist_global: Dict[str, int] = {}
     player_stats: List[Dict[str, Any]] = []
-    total_distance_all = 0.0
+    total_distance_all: Optional[float] = 0.0 if calibrated else None
+    has_any_dist = False
     total_attack = 0
     total_defense = 0
 
@@ -218,10 +220,15 @@ def compute_session_analytics(
                 if st == "Smash":
                     p_smash_speeds.append(val)
 
-        dist_m = round(float(ps.get("total_distance_m") or 0.0), 2)
-        total_distance_all = round(total_distance_all + dist_m, 2)
-        avg_spd_mps = float(ps.get("avg_speed_mps") or 0.0)
-        max_spd_mps = float(ps.get("max_speed_mps") or 0.0)
+        raw_dist = ps.get("total_distance_m")
+        dist_m = round(float(raw_dist), 2) if raw_dist is not None else None
+        if dist_m is not None:
+            has_any_dist = True
+            total_distance_all = round((total_distance_all or 0.0) + dist_m, 2)
+        raw_avg_spd = ps.get("avg_speed_mps")
+        raw_max_spd = ps.get("max_speed_mps")
+        avg_spd_mps = float(raw_avg_spd) if raw_avg_spd is not None else None
+        max_spd_mps = float(raw_max_spd) if raw_max_spd is not None else None
         ad_denom = p_attack + p_defense
 
         player_stats.append(
@@ -231,12 +238,12 @@ def compute_session_analytics(
                 "team": p.get("team", "A"),
                 "color": p.get("color", "#2563EB"),
                 "total_distance_m": dist_m,
-                "avg_speed_mps": round(avg_spd_mps, 2),
-                "max_speed_mps": round(max_spd_mps, 2),
-                "avg_speed_kmh": round(avg_spd_mps * 3.6, 1),
-                "max_speed_kmh": round(max_spd_mps * 3.6, 1),
+                "avg_speed_mps": round(avg_spd_mps, 2) if avg_spd_mps is not None else None,
+                "max_speed_mps": round(max_spd_mps, 2) if max_spd_mps is not None else None,
+                "avg_speed_kmh": round(avg_spd_mps * 3.6, 1) if avg_spd_mps is not None else None,
+                "max_speed_kmh": round(max_spd_mps * 3.6, 1) if max_spd_mps is not None else None,
                 "kcal_total": ps.get("kcal_total"),
-                "zones_pct": ps.get("zones_pct") or {"front": 0.0, "mid": 0.0, "back": 0.0},
+                "zones_pct": ps.get("zones_pct") if ps.get("zones_pct") is not None else ({"front": 0.0, "mid": 0.0, "back": 0.0} if calibrated else None),
                 "shot_count": len(p_shots),
                 "smash_count": p_types.get("Smash", 0),
                 "max_smash_kmh": round(max(p_smash_speeds), 1) if p_smash_speeds else None,
@@ -247,6 +254,8 @@ def compute_session_analytics(
                 "attack_pct": round(100.0 * p_attack / ad_denom, 1) if ad_denom > 0 else None,
             }
         )
+    if not has_any_dist and not calibrated:
+        total_distance_all = None
 
     ad_total = total_attack + total_defense
     avg_conf = (
@@ -255,9 +264,16 @@ def compute_session_analytics(
         else 0.0
     )
 
+    max_p_speeds = [p["max_speed_mps"] for p in player_stats if p["max_speed_mps"] is not None]
     confidence = {
-        "court": "Cao" if (reproj_err is not None and float(reproj_err) <= 0.25) else "Thấp",
-        "movement": "Khá" if (reproj_err is not None and float(reproj_err) <= 0.25) else "Trung bình",
+        "court": (
+            "Cao" if (calibrated and reproj_err is not None and float(reproj_err) <= 0.25)
+            else ("Thấp" if calibrated else "Không căn sân (Tự động theo dõi người & cầu)")
+        ),
+        "movement": (
+            "Khá" if (calibrated and reproj_err is not None and float(reproj_err) <= 0.25)
+            else ("Trung bình" if calibrated else "Tọa độ khung hình")
+        ),
         "shuttle_speed": (
             "Trung bình"
             if (measured_speeds and avg_conf >= 0.6)
@@ -270,6 +286,7 @@ def compute_session_analytics(
     return {
         "match_id": doc.get("match_id"),
         "mode": court.get("mode", "doubles"),
+        "calibrated": calibrated,
         "duration_sec": round(duration_sec, 2),
         "total_frames": int(doc.get("video", {}).get("total_frames") or 0),
         "fps": round(fps, 2),
@@ -300,7 +317,7 @@ def compute_session_analytics(
             else None
         ),
         "total_distance_m": total_distance_all,
-        "max_player_speed_mps": round(max((p["max_speed_mps"] for p in player_stats), default=0.0), 2),
+        "max_player_speed_mps": round(max(max_p_speeds), 2) if max_p_speeds else None,
         "shot_distribution": shot_dist_global,
         "attack_defense": {
             "attack_shots": total_attack,

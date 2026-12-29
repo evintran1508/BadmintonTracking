@@ -1,6 +1,26 @@
-import React, { useEffect, useState } from "react";
-import { ArrowRightLeft, FileDown, FolderOpen, Search, Trash2, Upload } from "lucide-react";
-import { deleteSessionById, generateSessionPdf, listSessions, type SessionItem } from "../lib/api";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  ArrowRightLeft,
+  Calendar,
+  Clock,
+  Download,
+  FileDown,
+  FolderOpen,
+  LayoutGrid,
+  List,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import {
+  deleteSessionById,
+  generateSessionPdf,
+  listSessions,
+  pollSessionVideoExport,
+  startSessionVideoExport,
+  type SessionItem,
+} from "../lib/api";
 import { Card, EmptyNotice } from "../components/ui";
 
 export function HistoryPage({
@@ -18,9 +38,12 @@ export function HistoryPage({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [modeFilter, setModeFilter] = useState<string>("all");
+  const [sortBy, setSortBy] = useState<"newest" | "oldest" | "smash">("newest");
+  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [query, setQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [busyPdfId, setBusyPdfId] = useState<string | null>(null);
+  const [busyVideoId, setBusyVideoId] = useState<string | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -38,6 +61,18 @@ export function HistoryPage({
   useEffect(() => {
     load();
   }, [modeFilter]);
+
+  const sortedSessions = useMemo(() => {
+    const arr = [...sessions];
+    if (sortBy === "oldest") {
+      arr.sort((a, b) => String(a.played_at || "").localeCompare(String(b.played_at || "")));
+    } else if (sortBy === "smash") {
+      arr.sort((a, b) => (Number(b.summary?.max_smash_kmh) || 0) - (Number(a.summary?.max_smash_kmh) || 0));
+    } else {
+      arr.sort((a, b) => String(b.played_at || "").localeCompare(String(a.played_at || "")));
+    }
+    return arr;
+  }, [sessions, sortBy]);
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) =>
@@ -68,37 +103,70 @@ export function HistoryPage({
     }
   };
 
+  const handleDownloadVideo = async (s: SessionItem) => {
+    setBusyVideoId(s.session_id);
+    try {
+      let st = await startSessionVideoExport(s.session_id);
+      while (st.status === "EXPORTING") {
+        await new Promise((r) => setTimeout(r, 1000));
+        st = await pollSessionVideoExport(s.session_id);
+      }
+      if (st.status === "READY" && st.video_url) {
+        const link = document.createElement("a");
+        link.href = st.video_url;
+        link.download = `${s.session_id}_smashlog.mp4`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      } else {
+        throw new Error(st.error || "Không xuất được video");
+      }
+    } catch (err: any) {
+      setError(err?.message || "Lỗi xuất video");
+    } finally {
+      setBusyVideoId(null);
+    }
+  };
+
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900">Lịch sử trận đấu &amp; buổi tập</h1>
-          <p className="text-sm text-slate-600">
-            Lưu trữ kết quả phân tích theo từng buổi, mở lại để xem hoặc chọn 2–4 buổi để so sánh tiến bộ.
+    <div className="flex flex-col gap-5">
+      {/* Header matching SmashLog Screen 4 */}
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-2 text-[11px] font-bold">
+            <span className="px-2 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 uppercase tracking-wider">
+              KHO DỮ LIỆU THI ĐẤU
+            </span>
+            <span className="text-slate-500 font-semibold">• {sortedSessions.length} Trận Phân Tích</span>
+          </div>
+          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">Lịch sử các trận đấu đã phân tích</h1>
+          <p className="text-xs sm:text-sm text-slate-600">
+            Xem lại toàn bộ chỉ số, bản đồ sân và video đồng bộ của các trận đấu đã lưu trữ.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+
+        <div className="flex flex-wrap items-center gap-2">
           {selectedIds.length >= 2 ? (
             <button
               type="button"
               onClick={() => onCompareSessions(selectedIds)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-orange-500 hover:bg-orange-600 text-white rounded-xl shadow-xs"
             >
-              <ArrowRightLeft className="w-4 h-4" /> So sánh ({selectedIds.length} buổi)
+              <ArrowRightLeft className="w-3.5 h-3.5" /> So sánh ({selectedIds.length} buổi)
             </button>
           ) : null}
           <button
             type="button"
             onClick={onGoUpload}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-red-600 hover:bg-red-700 text-white rounded-xl shadow-xs"
           >
-            <Upload className="w-4 h-4" /> Tải video mới
+            <Plus className="w-4 h-4" /> Tải lên trận mới
           </button>
         </div>
       </div>
 
-      {/* Filters */}
-      <Card className="p-3 flex flex-wrap items-center gap-3">
+      {/* Filter & View Bar */}
+      <Card className="p-3 flex flex-wrap items-center gap-2.5">
         <form
           className="flex-1 min-w-[200px] flex items-center gap-2"
           onSubmit={(e) => {
@@ -112,35 +180,63 @@ export function HistoryPage({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Tìm theo tên buổi tập hoặc ghi chú..."
-              className="w-full pl-9 pr-3 py-1.5 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-500"
+              placeholder="Tìm theo tên trận đấu, tên người chơi, ghi chú..."
+              className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-red-500"
             />
           </div>
           <button
             type="submit"
-            className="px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg border border-slate-200"
+            className="px-3 py-2 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl border border-slate-200"
           >
             Tìm
           </button>
         </form>
 
-        <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-xs">
-          {[
-            ["all", "Tất cả"],
-            ["doubles", "Đánh đôi"],
-            ["singles", "Đánh đơn"],
-          ].map(([val, label]) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Lọc thể thức"
+            value={modeFilter}
+            onChange={(e) => setModeFilter(e.target.value)}
+            className="text-xs bg-white border border-slate-200 rounded-xl px-3 py-2 text-slate-700 font-medium"
+          >
+            <option value="all">Tất cả thể thức</option>
+            <option value="doubles">Đánh đôi</option>
+            <option value="singles">Đánh đơn</option>
+          </select>
+
+          <select
+            aria-label="Sắp xếp"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as any)}
+            className="text-xs bg-white border border-slate-200 rounded-xl px-3 py-2 text-slate-700 font-medium"
+          >
+            <option value="newest">Mới nhất trước</option>
+            <option value="oldest">Cũ nhất trước</option>
+            <option value="smash">Smash mạnh nhất</option>
+          </select>
+
+          <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200">
             <button
-              key={val}
               type="button"
-              onClick={() => setModeFilter(val)}
-              className={`px-3 py-1 rounded-md font-medium ${
-                modeFilter === val ? "bg-white text-slate-900 shadow-2xs" : "text-slate-600"
+              onClick={() => setViewMode("grid")}
+              aria-label="Dạng lưới"
+              className={`p-1.5 rounded-lg transition ${
+                viewMode === "grid" ? "bg-white text-red-600 shadow-2xs" : "text-slate-500"
               }`}
             >
-              {label}
+              <LayoutGrid className="w-4 h-4" />
             </button>
-          ))}
+            <button
+              type="button"
+              onClick={() => setViewMode("list")}
+              aria-label="Dạng danh sách"
+              className={`p-1.5 rounded-lg transition ${
+                viewMode === "list" ? "bg-white text-red-600 shadow-2xs" : "text-slate-500"
+              }`}
+            >
+              <List className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </Card>
 
@@ -149,126 +245,197 @@ export function HistoryPage({
       ) : null}
 
       {loading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {[1, 2].map((i) => (
-            <div key={i} className="h-36 bg-white border border-slate-200 rounded-xl animate-pulse" />
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="h-64 bg-white border border-slate-200 rounded-2xl animate-pulse" />
           ))}
         </div>
-      ) : sessions.length === 0 ? (
+      ) : sortedSessions.length === 0 ? (
         <EmptyNotice
           icon={<FolderOpen className="w-6 h-6" />}
-          title="Chưa có buổi tập nào được lưu"
-          description="Khi bạn tải video lên và phân tích xong, buổi tập sẽ tự động được lưu vào đây."
+          title="Chưa có trận đấu nào được lưu"
+          description="Khi bạn tải video lên và phân tích xong, trận đấu sẽ tự động được lưu vào đây."
           action={
             <button
               type="button"
               onClick={onGoUpload}
-              className="px-4 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl"
+              className="px-4 py-2 text-xs font-semibold bg-red-600 hover:bg-red-700 text-white rounded-xl"
             >
-              Tải lên video đầu tiên
+              Tải lên trận đấu đầu tiên
             </button>
           }
         />
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {sessions.map((s) => {
+        <div
+          className={
+            viewMode === "grid"
+              ? "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"
+              : "flex flex-col gap-3"
+          }
+        >
+          {sortedSessions.map((s) => {
             const sum = s.summary || {};
-            const sc = sum.score || { teamA: 0, teamB: 0 };
             const checked = selectedIds.includes(s.session_id);
+            const thumbUrl = s.thumbnail_url || `/api/sessions/${encodeURIComponent(s.session_id)}/thumb.jpg`;
+            const maxSmashText =
+              sum.max_smash_kmh !== null && sum.max_smash_kmh !== undefined
+                ? `${Math.round(sum.max_smash_kmh)} km/h`
+                : "Chưa đo";
+
             return (
               <Card
                 key={s.session_id}
-                className={`p-4 flex flex-col gap-3 transition ${
-                  checked ? "ring-2 ring-emerald-500 border-emerald-300" : ""
-                }`}
+                className={`overflow-hidden flex flex-col justify-between transition hover:shadow-md ${
+                  checked ? "ring-2 ring-red-500 border-red-300" : ""
+                } ${viewMode === "list" ? "sm:flex-row sm:items-stretch" : ""}`}
               >
-                <div className="flex items-start justify-between gap-2">
-                  <label className="flex items-start gap-2.5 cursor-pointer min-w-0">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => toggleSelect(s.session_id)}
-                      className="mt-1 accent-emerald-600 w-4 h-4"
-                      aria-label={`Chọn buổi ${s.title} để so sánh`}
+                {/* 16:9 Thumbnail Banner */}
+                <div
+                  className={`relative bg-slate-900 overflow-hidden group shrink-0 ${
+                    viewMode === "list" ? "w-full sm:w-64 aspect-video sm:aspect-auto" : "aspect-video w-full"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onOpenSession(s.session_id)}
+                    className="w-full h-full block text-left"
+                    title="Mở video & phân tích trận này"
+                  >
+                    <img
+                      src={thumbUrl}
+                      alt={s.title}
+                      loading="lazy"
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                     />
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold text-slate-900 truncate">{s.title}</div>
-                      <div className="text-xs text-slate-500">
-                        {String(s.played_at || "").slice(0, 10)} · {s.mode === "doubles" ? "Đánh đôi" : "Đánh đơn"} ·{" "}
-                        {sum.duration_sec || 0}s
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent pointer-events-none" />
+                  </button>
+
+                  {/* Top Left: Thể thức + trạng thái */}
+                  <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 pointer-events-none">
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-bold uppercase tracking-wide shadow-xs">
+                      ĐÃ PHÂN TÍCH
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-white/95 text-slate-900 text-[10px] font-semibold">
+                      {s.mode === "doubles" ? "Đánh đôi" : "Đánh đơn"}
+                    </span>
+                  </div>
+
+                  {/* Top Right: Select Checkbox + Delete */}
+                  <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
+                    <label
+                      className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-black/55 hover:bg-black/75 cursor-pointer backdrop-blur-xs"
+                      title="Chọn để so sánh (2–4 trận)"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleSelect(s.session_id)}
+                        className="accent-red-600 w-3.5 h-3.5 cursor-pointer"
+                        aria-label={`Chọn buổi ${s.title} để so sánh`}
+                      />
+                    </label>
+                    {!s.is_mock ? (
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(s)}
+                        aria-label={`Xóa buổi ${s.title}`}
+                        className="w-7 h-7 rounded-lg bg-black/55 hover:bg-red-600 text-white inline-flex items-center justify-center transition backdrop-blur-xs"
+                        title="Xóa buổi này"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    ) : null}
+                  </div>
+
+                  {/* Bottom Metadata Overlay */}
+                  <div className="absolute inset-x-2.5 bottom-2 flex items-center justify-between text-[11px] text-white/95 font-medium pointer-events-none">
+                    <span className="inline-flex items-center gap-1">
+                      <Calendar className="w-3 h-3" /> {String(s.played_at || "").slice(0, 10)}
+                    </span>
+                    <span className="inline-flex items-center gap-1 font-mono bg-black/45 px-1.5 py-0.5 rounded">
+                      <Clock className="w-3 h-3" /> {sum.duration_sec || 0}s
+                    </span>
+                  </div>
+                </div>
+
+                {/* Card Body */}
+                <div className="p-4 flex flex-col gap-3 flex-1 justify-between">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 line-clamp-1">{s.title}</h3>
+                    <div className="text-xs text-slate-500 mt-1 flex items-center justify-between gap-2">
+                      <span>{sum.shots_count || 0} cú chạm cầu</span>
+                      <span className="tabular-nums">{sum.total_distance_m || 0} m di chuyển</span>
+                    </div>
+                  </div>
+
+                  {/* SmashLog 2-Column Highlight Stat Box */}
+                  <div className="grid grid-cols-2 gap-2 bg-slate-50 rounded-xl p-2.5 border border-slate-100 text-center">
+                    <div>
+                      <div className="text-[10px] text-slate-500 font-medium">Smash cao nhất</div>
+                      <div className="font-num text-lg font-bold text-red-600 leading-tight mt-0.5">
+                        {sum.max_smash_kmh !== null && sum.max_smash_kmh !== undefined
+                          ? `${Math.round(sum.max_smash_kmh)} km/h`
+                          : "--"}
                       </div>
                     </div>
-                  </label>
-
-                  <div className="font-num text-xl font-bold text-slate-900 bg-slate-100 border border-slate-200 px-2.5 py-0.5 rounded-lg shrink-0">
-                    {sc.teamA} - {sc.teamB}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-4 gap-2 text-center bg-slate-50 rounded-lg p-2 border border-slate-100 text-xs">
-                  <div>
-                    <div className="font-num text-base font-bold text-slate-900">{sum.rallies_count || 0}</div>
-                    <div className="text-[10px] text-slate-500">Pha cầu</div>
-                  </div>
-                  <div>
-                    <div className="font-num text-base font-bold text-slate-900">{sum.smash_count || 0}</div>
-                    <div className="text-[10px] text-slate-500">Smash</div>
-                  </div>
-                  <div>
-                    <div className="font-num text-base font-bold text-orange-600">
-                      {sum.max_smash_kmh !== null && sum.max_smash_kmh !== undefined
-                        ? `${Math.round(sum.max_smash_kmh)}`
-                        : "—"}
+                    <div className="border-l border-slate-200">
+                      <div className="text-[10px] text-slate-500 font-medium">Số pha cầu</div>
+                      <div className="font-num text-lg font-bold text-slate-900 leading-tight mt-0.5">
+                        {sum.rallies_count || 0} pha
+                      </div>
                     </div>
-                    <div className="text-[10px] text-slate-500">Smash km/h</div>
                   </div>
-                  <div>
-                    <div className="font-num text-base font-bold text-slate-900">{sum.total_distance_m || 0}m</div>
-                    <div className="text-[10px] text-slate-500">Tổng đường</div>
-                  </div>
-                </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 text-xs">
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        disabled={busyVideoId === s.session_id}
+                        onClick={() => handleDownloadVideo(s)}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 disabled:opacity-60"
+                      >
+                        <Download className="w-3.5 h-3.5" /> {busyVideoId === s.session_id ? "Đang xuất..." : "Tải video"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyPdfId === s.session_id}
+                        onClick={() => handleDownloadPdf(s)}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-900"
+                      >
+                        <FileDown className="w-3.5 h-3.5" /> {busyPdfId === s.session_id ? "Đang tạo..." : "Xuất PDF"}
+                      </button>
+                    </div>
+
                     <button
                       type="button"
                       onClick={() => onOpenSession(s.session_id)}
-                      className="px-3 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg"
+                      className="inline-flex items-center gap-1 text-xs font-bold text-red-600 hover:text-red-700"
                     >
-                      Mở phân tích
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onOpenReport(s.session_id)}
-                      className="px-2.5 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg border border-slate-200"
-                    >
-                      Xem báo cáo
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyPdfId === s.session_id}
-                      onClick={() => handleDownloadPdf(s)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 rounded-lg border border-slate-200"
-                    >
-                      <FileDown className="w-3.5 h-3.5" />
-                      {busyPdfId === s.session_id ? "Đang tạo..." : "PDF"}
+                      Xem chi tiết phân tích →
                     </button>
                   </div>
-
-                  {!s.is_mock ? (
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(s)}
-                      aria-label={`Xóa buổi ${s.title}`}
-                      className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg hover:bg-red-50"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  ) : null}
                 </div>
               </Card>
             );
           })}
+
+          {/* Screen 4 Dashed Empty Add Card */}
+          <button
+            type="button"
+            onClick={onGoUpload}
+            className="min-h-[260px] rounded-2xl border-2 border-dashed border-slate-300 bg-white/70 hover:bg-white hover:border-red-400 p-6 flex flex-col items-center justify-center gap-2.5 text-center transition group"
+          >
+            <div className="w-11 h-11 rounded-xl bg-slate-100 group-hover:bg-red-50 text-slate-600 group-hover:text-red-600 flex items-center justify-center transition">
+              <Upload className="w-5 h-5" />
+            </div>
+            <div className="text-sm font-bold text-slate-900">Thêm trận đấu mới</div>
+            <p className="text-xs text-slate-500 max-w-[220px]">
+              Tải lên video MP4/MOV để trích xuất heatmap, tốc độ cầu và các pha rallies tự động.
+            </p>
+            <span className="mt-1 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 group-hover:border-red-300 group-hover:text-red-700">
+              <Upload className="w-3.5 h-3.5" /> Chọn tệp từ máy
+            </span>
+          </button>
         </div>
       )}
     </div>

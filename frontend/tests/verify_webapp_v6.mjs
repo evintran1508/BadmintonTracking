@@ -39,7 +39,12 @@ async function main() {
 
   const server = spawn(process.execPath, ["server.mjs"], {
     cwd: path.resolve(__dirname, ".."),
-    env: { ...process.env, PORT: String(port), STORAGE_DIR: tmpStorage },
+    env: {
+      ...process.env,
+      PORT: String(port),
+      STORAGE_DIR: tmpStorage,
+      KAGGLE_CFG_PATH: path.join(tmpStorage, "kaggle_config.json"),
+    },
     stdio: "ignore",
   });
 
@@ -103,9 +108,24 @@ async function main() {
     assert.equal(setupDropzoneExists, 0, "SetupPanel must not render a second large upload dropzone");
 
     const visibleCopy = await page.evaluate(() => document.body.innerText);
-    for (const forbidden of ["YOLO", "TrackNet", "Homography", "mô hình AI"]) {
+    for (const forbidden of [
+      "YOLO",
+      "TrackNet",
+      "Homography",
+      "mô hình AI",
+      "Kaggle",
+      "Cloudflare",
+      "Cell 4",
+      "frame_idx",
+      "độ tin cậy",
+      "Nhóm A",
+      "Nhóm B",
+      "CourtVision",
+      "FPS",
+    ]) {
       assert.equal(visibleCopy.includes(forbidden), false, `UI copy should not mention technical jargon: ${forbidden}`);
     }
+    assert.equal(await page.locator("#kaggle-connect-card").count(), 0, "Kaggle card must not render");
 
     // Upload a clip with black intro frames to verify mid-video auto-seek & inline upload state
     const introVidPath = path.join(ROOT, "out", "test_intro_skip.mp4");
@@ -128,6 +148,12 @@ async function main() {
     await page.click("#nav-history");
     await page.waitForSelector("text=Buổi tập sáng Thứ 3");
     await page.waitForSelector("text=Buổi tập tối Thứ 6");
+    await page.waitForSelector('img[src*="/thumb.jpg"]');
+    const thumbOk = await page.evaluate(() => {
+      const imgs = [...document.querySelectorAll('img[src*="/thumb.jpg"]')];
+      return imgs.length >= 2 && imgs.every((img) => img.complete && img.naturalWidth > 0);
+    });
+    assert.equal(thumbOk, true, "History session cards must display loaded thumbnails");
     await page.screenshot({ path: path.join(ROOT, "out", "v6_history_390x844.png") });
 
     // Select both sessions and go to Compare
@@ -143,10 +169,28 @@ async function main() {
     await page.waitForSelector("#heatmap-canvas");
     await page.waitForSelector(".recharts-wrapper");
     await page.waitForSelector("#shots-list");
-    // Verify Shot Log filter buttons and individual player color pills on Heatmap
-    await page.click('button:has-text("Smash")');
+    await page.waitForSelector("#yt-controls-bar");
+    await page.waitForSelector("#btn-yt-settings");
+    await page.waitForSelector("#btn-fullscreen");
+    await page.waitForSelector("#btn-download-video");
+    assert.equal(await page.locator("#btn-score-a").count(), 0, "Score buttons must be removed");
+    assert.equal(await page.locator("#score-display").count(), 0, "Score display must be removed");
+    const wsText = await page.evaluate(() => document.body.innerText);
+    for (const pName of ["A1", "A2", "B1", "B2"]) {
+      assert.ok(wsText.includes(pName), `Expected default player name ${pName} in workspace`);
+    }
+    assert.equal(wsText.includes("Tỷ số & Chuỗi điểm"), false, "Score KPI must be removed");
+    // Open YouTube settings popover and verify layer toggles
+    await page.click("#btn-yt-settings");
     await page.waitForTimeout(150);
-    await page.click('button:has-text("Tất cả")');
+    // Verify Shot Log filter select and no technical jargon on workspace
+    assert.equal(await page.locator("#debug-frame").count(), 0, "Debug frame readout must not render");
+    for (const forbidden of ["Kaggle", "frame_idx", "độ tin cậy", "Nhóm A", "Nhóm B", "CourtVision", "FPS"]) {
+      assert.equal(wsText.includes(forbidden), false, `Workspace copy should not mention: ${forbidden}`);
+    }
+    await page.selectOption('select[aria-label="Lọc loại cú đánh"]', "Smash");
+    await page.waitForTimeout(150);
+    await page.selectOption('select[aria-label="Lọc loại cú đánh"]', "all");
     await page.screenshot({ path: path.join(ROOT, "out", "v6_workspace_390x844.png") });
 
     await page.setViewportSize({ width: 1440, height: 900 });

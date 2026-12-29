@@ -53,29 +53,126 @@ export function CourtHeatmapCanvas({
   const [selectedPlayerId, setSelectedPlayerId] = useState<string>("all");
   const playerColorMap = useMemo(() => buildPlayerColorMap(matchData.players || []), [matchData.players]);
 
+  const isCalibrated = matchData.court?.calibrated !== false && Boolean(matchData.court?.homography_img_to_court);
+
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || !matchData?.court?.dims_m) return;
+    if (!canvas || !matchData?.video) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
     const w = canvas.width;
     const h = canvas.height;
+    if (!isCalibrated) {
+      // Camera-space Activity & Strike Heatmap when video has no court calibration
+      const vw = Math.max(1, matchData.video.width || 1280);
+      const vh = Math.max(1, matchData.video.height || 720);
+      ctx.fillStyle = "#0F172A";
+      ctx.fillRect(0, 0, w, h);
+
+      // Subtle arena framing grid
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.16)";
+      ctx.lineWidth = 1;
+      for (let gx = 1; gx < 4; gx++) {
+        const xLine = (w * gx) / 4;
+        ctx.beginPath();
+        ctx.moveTo(xLine, 0);
+        ctx.lineTo(xLine, h);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(0, h * 0.52);
+      ctx.lineTo(w, h * 0.52);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const toCam = (xPx: number, yPx: number): [number, number] => [
+        Math.max(4, Math.min(w - 4, (xPx / vw) * w)),
+        Math.max(4, Math.min(h - 4, (yPx / vh) * h)),
+      ];
+
+      if (layerMode === "positions") {
+        for (const fr of matchData.frames || []) {
+          for (const p of matchData.players || []) {
+            if (selectedPlayerId !== "all" && p.id !== selectedPlayerId) continue;
+            const pf = fr.players?.[p.id];
+            if (!pf?.foot_px) continue;
+            const [px, py] = toCam(pf.foot_px[0], pf.foot_px[1]);
+            const pCol = playerColorMap[p.id] || "#2563EB";
+            const r = compact ? 9 : 13;
+            const grad = ctx.createRadialGradient(px, py, 0, px, py, r);
+            grad.addColorStop(0, hexToRgba(pCol, 0.20));
+            grad.addColorStop(1, hexToRgba(pCol, 0.0));
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            ctx.arc(px, py, r, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      } else {
+        for (const s of matchData.shots || []) {
+          if (selectedPlayerId !== "all" && s.player_id !== selectedPlayerId) continue;
+          const cPt = s.contact_px;
+          if (!cPt) continue;
+          const [cx, cy] = toCam(cPt[0], cPt[1]);
+          const pCol = playerColorMap[s.player_id] || "#2563EB";
+          const isSmash = s.shot_type === "Smash";
+          if (s.landing_px) {
+            const [lx, ly] = toCam(s.landing_px[0], s.landing_px[1]);
+            ctx.strokeStyle = hexToRgba(pCol, isSmash ? 0.55 : 0.28);
+            ctx.lineWidth = isSmash ? 1.8 : 1.1;
+            ctx.setLineDash([3, 3]);
+            ctx.beginPath();
+            ctx.moveTo(cx, cy);
+            ctx.lineTo(lx, ly);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+          ctx.fillStyle = hexToRgba(pCol, isSmash ? 0.36 : 0.22);
+          ctx.beginPath();
+          ctx.arc(cx, cy, isSmash ? 11 : 8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = pCol;
+          ctx.beginPath();
+          ctx.arc(cx, cy, isSmash ? 5 : 4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = "#FFFFFF";
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          const ch = SHOT_CHAR[s.shot_type || "Drive"] || "";
+          if (ch && !compact) {
+            ctx.fillStyle = "#F8FAFC";
+            ctx.font = '700 8px "Be Vietnam Pro", sans-serif';
+            ctx.fillText(ch, cx + 6, cy + 3);
+          }
+        }
+      }
+
+      ctx.fillStyle = "rgba(226, 232, 240, 0.85)";
+      ctx.font = '600 9.5px "Be Vietnam Pro", sans-serif';
+      ctx.fillText("Góc quay trận đấu", 10, 16);
+      window.__heatmapDrawn = true;
+      return;
+    }
+
+    if (!matchData?.court?.dims_m) return;
     const pad = compact ? 10 : 18;
     const cw = w - pad * 2;
     const ch = h - pad * 2;
     const courtW = matchData.court.dims_m.width || 6.1;
     const courtL = matchData.court.dims_m.length || 13.4;
 
-    // Bright clean court surface
-    ctx.fillStyle = "#F8FAFC";
+    // Deep BWF tournament green court surface (matches SmashLog Screen 3)
+    ctx.fillStyle = "#042B1C";
     ctx.fillRect(0, 0, w, h);
 
-    ctx.fillStyle = "#ECFDF5";
+    ctx.fillStyle = "#063B27";
     ctx.fillRect(pad, pad, cw, ch);
 
-    // Court markings
-    ctx.strokeStyle = "#10B981";
+    // Court markings in crisp white
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.86)";
     ctx.lineWidth = 1.6;
     ctx.strokeRect(pad, pad, cw, ch);
 
@@ -84,16 +181,16 @@ export function CourtHeatmapCanvas({
       pad + Math.max(0, Math.min(1, ym / courtL)) * ch,
     ];
 
-    // Doubles alleys / singles side lines
-    const alleyOff = (0.46 / courtW) * cw;
-    ctx.strokeStyle = "rgba(16, 185, 129, 0.45)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.45)";
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(pad + alleyOff, pad);
-    ctx.lineTo(pad + alleyOff, pad + ch);
-    ctx.moveTo(pad + cw - alleyOff, pad);
-    ctx.lineTo(pad + cw - alleyOff, pad + ch);
-    // Short service lines & back service lines
+    if (courtW > 5.5) {
+      const alleyOff = (0.46 / courtW) * cw;
+      ctx.moveTo(pad + alleyOff, pad);
+      ctx.lineTo(pad + alleyOff, pad + ch);
+      ctx.moveTo(pad + cw - alleyOff, pad);
+      ctx.lineTo(pad + cw - alleyOff, pad + ch);
+    }
     const yNet = pad + (6.7 / courtL) * ch;
     const yShortTop = pad + ((6.7 - 1.98) / courtL) * ch;
     const yShortBot = pad + ((6.7 + 1.98) / courtL) * ch;
@@ -107,8 +204,8 @@ export function CourtHeatmapCanvas({
     ctx.lineTo(pad + cw / 2, pad + ch);
     ctx.stroke();
 
-    // Net line
-    ctx.strokeStyle = "#0F172A";
+    // White net line + centered NET pill
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
     ctx.lineWidth = 2;
     ctx.setLineDash([4, 3]);
     ctx.beginPath();
@@ -116,6 +213,17 @@ export function CourtHeatmapCanvas({
     ctx.lineTo(pad + cw, yNet);
     ctx.stroke();
     ctx.setLineDash([]);
+
+    if (!compact) {
+      const netLabelW = 62;
+      ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
+      ctx.fillRect(pad + cw / 2 - netLabelW / 2, yNet - 8, netLabelW, 16);
+      ctx.fillStyle = "#F8FAFC";
+      ctx.font = '700 8.5px "Be Vietnam Pro", sans-serif';
+      ctx.textAlign = "center";
+      ctx.fillText("LƯỚI", pad + cw / 2, yNet + 3);
+      ctx.textAlign = "start";
+    }
 
     if (layerMode === "positions") {
       for (const fr of matchData.frames || []) {
@@ -176,7 +284,7 @@ export function CourtHeatmapCanvas({
 
         const ch = SHOT_CHAR[s.shot_type || "Drive"] || "";
         if (ch && !compact) {
-          ctx.fillStyle = "#0F172A";
+          ctx.fillStyle = "#F8FAFC";
           ctx.font = '700 8px "Be Vietnam Pro", sans-serif';
           ctx.fillText(ch, px + 6, py + 3);
         }
@@ -184,7 +292,7 @@ export function CourtHeatmapCanvas({
     }
 
     // Court side labels
-    ctx.fillStyle = "#64748B";
+    ctx.fillStyle = "rgba(241, 245, 249, 0.85)";
     ctx.font = '600 10px "Be Vietnam Pro", sans-serif';
     ctx.fillText("Sân xa (Đội B)", pad + 4, pad + 12);
     ctx.fillText("Sân gần (Đội A)", pad + 4, pad + ch - 5);
@@ -199,14 +307,33 @@ export function CourtHeatmapCanvas({
     const rect = canvas.getBoundingClientRect();
     const cx = ((e.clientX - rect.left) / rect.width) * canvas.width;
     const cy = ((e.clientY - rect.top) / rect.height) * canvas.height;
+    let bestFrame: number | null = null;
+    let bestD = 22;
+
+    if (!isCalibrated) {
+      const vw = Math.max(1, matchData.video?.width || 1280);
+      const vh = Math.max(1, matchData.video?.height || 720);
+      for (const s of matchData.shots || []) {
+        if (selectedPlayerId !== "all" && s.player_id !== selectedPlayerId) continue;
+        if (!s.contact_px) continue;
+        const px = (s.contact_px[0] / vw) * canvas.width;
+        const py = (s.contact_px[1] / vh) * canvas.height;
+        const d = Math.hypot(px - cx, py - cy);
+        if (d < bestD) {
+          bestD = d;
+          bestFrame = s.frame;
+        }
+      }
+      if (bestFrame !== null) onJumpToFrame(bestFrame);
+      return;
+    }
+
     const pad = compact ? 10 : 18;
     const cw = canvas.width - pad * 2;
     const ch = canvas.height - pad * 2;
     const courtW = matchData.court.dims_m.width || 6.1;
     const courtL = matchData.court.dims_m.length || 13.4;
 
-    let bestFrame: number | null = null;
-    let bestD = 22;
     for (const s of matchData.shots || []) {
       if (selectedPlayerId !== "all" && s.player_id !== selectedPlayerId) continue;
       if (!s.to_court_m) continue;
@@ -266,11 +393,11 @@ export function CourtHeatmapCanvas({
         <canvas
           id="heatmap-canvas"
           ref={canvasRef}
-          width={compact ? 180 : 230}
-          height={compact ? 300 : 380}
+          width={isCalibrated ? (compact ? 180 : 230) : (compact ? 240 : 320)}
+          height={isCalibrated ? (compact ? 300 : 380) : Math.round((compact ? 240 : 320) * Math.max(0.56, Math.min(1.5, (matchData.video?.height || 720) / Math.max(1, matchData.video?.width || 1280))))}
           onClick={handleCanvasClick}
-          className="rounded-xl border border-slate-200 bg-slate-50 cursor-pointer max-w-full h-auto"
-          title={layerMode === "landing" ? "Nhấp vào điểm rơi để nhảy tới khung hình" : "Mật độ di chuyển trên sân"}
+          className="rounded-xl border border-emerald-900 bg-[#042B1C] cursor-pointer max-w-full h-auto shadow-xs"
+          title={layerMode === "landing" ? "Nhấp vào điểm chạm để nhảy tới khung hình" : "Mật độ di chuyển"}
         />
       </div>
 

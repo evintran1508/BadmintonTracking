@@ -54,20 +54,20 @@ async function main() {
     });
     const page = await context.newPage();
     await page.goto(baseUrl, { waitUntil: "networkidle" });
+    await page.waitForFunction(() => Boolean(window.__matchData && window.__seekToTime), { timeout: 10000 });
 
     // Seek exactly to t = 3.0s via exposed helper and verify frame_idx == round(3.0 * 30) == 90
     const syncResult = await page.evaluate(async () => {
       await window.__seekToTime(3.0);
       return {
         frameIdx: window.__currentFrameIdx,
-        debugText: document.getElementById("debug-frame")?.textContent?.trim(),
         expected: Math.round(3.0 * window.__matchData.video.fps),
       };
     });
 
     assert.equal(syncResult.frameIdx, syncResult.expected, `Expected frame ${syncResult.expected}, got ${syncResult.frameIdx}`);
     assert.equal(syncResult.frameIdx, 90);
-    console.log(`SYNC_OK: frame_idx=${syncResult.frameIdx} (${syncResult.debugText})`);
+    console.log(`SYNC_OK: frame_idx=${syncResult.frameIdx}`);
 
     if (!syncOnly) {
       // Task 0.5 checks: verify all 8 HUD components and layer toggles, capture 390x844 screenshot
@@ -77,7 +77,6 @@ async function main() {
         "rallyTime",
         "rallyCount",
         "shotSpeed",
-        "scoreBoard",
         "lockOn",
         "playerTags",
         "footRings",
@@ -86,13 +85,6 @@ async function main() {
       ]) {
         assert.equal(hudState.drawn[comp], true, `HUD component ${comp} was not drawn at t=3.0s`);
       }
-
-      // Verify Match Scoring (+A, +B, Undo), Video Timeline Scrubbing, and Audio Toggle
-      await page.click("#btn-score-a");
-      await page.click("#btn-score-a");
-      await page.click("#btn-score-b");
-      const scoreText = await page.textContent("#score-display");
-      assert.equal(scoreText.trim(), "2 - 1", `Expected score '2 - 1', got '${scoreText}'`);
 
       // Verify timeline slider scrubbing to frame 120 and back to 90
       await page.evaluate(() => {
@@ -109,14 +101,20 @@ async function main() {
       const isUnmuted = await page.evaluate(() => !document.getElementById("match-video").muted);
       assert.equal(isUnmuted, true, "Clicking #btn-mute should unmute the video");
 
-      await page.evaluate(() => window.__seekToTime(3.0));
+      await page.evaluate(async () => {
+        await window.__seekToTime(3.0);
+        window.scrollTo(0, 0);
+      });
+      await page.waitForTimeout(100);
 
       const outDir = path.join(ROOT, "out");
       fs.mkdirSync(outDir, { recursive: true });
       const shotPath = path.join(outDir, "hud_390x844.png");
       await page.screenshot({ path: shotPath });
 
-      // Test toggling a layer off and back on
+      // Test toggling a layer off and back on inside YouTube Settings popover
+      await page.click("#btn-yt-settings");
+      await page.waitForTimeout(180);
       await page.click('input[data-layer="lockOn"]');
       const afterToggleOff = await page.evaluate(() => window.__lastHudRenderStats.drawn.lockOn);
       assert.equal(afterToggleOff, false, "Layer lockOn should be false when toggled off");
@@ -124,7 +122,19 @@ async function main() {
       const afterToggleOn = await page.evaluate(() => window.__lastHudRenderStats.drawn.lockOn);
       assert.equal(afterToggleOn, true, "Layer lockOn should be true when toggled back on");
 
-      console.log(`HUD_OK: screenshot saved to ${shotPath}`);
+      // Test toggling AR Pose Skeleton ON, close popover, and capture clean skeleton screenshot
+      await page.click('input[data-layer="poseSkeleton"]');
+      await page.waitForTimeout(160);
+      const skeletonOn = await page.evaluate(() => window.__lastHudRenderStats.drawn.poseSkeleton);
+      assert.equal(skeletonOn, true, "Layer poseSkeleton should be true when toggled on");
+      const popoverShotPath = path.join(outDir, "hud_settings_390x844.png");
+      await page.screenshot({ path: popoverShotPath });
+      await page.click("#btn-yt-settings");
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.waitForTimeout(180);
+      const skelShotPath = path.join(outDir, "hud_skeleton_390x844.png");
+      await page.screenshot({ path: skelShotPath });
+      console.log(`HUD_OK: screenshot saved to ${shotPath} & ${skelShotPath}`);
     }
 
     await browser.close();

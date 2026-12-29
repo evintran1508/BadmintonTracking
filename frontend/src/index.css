@@ -5,11 +5,11 @@
   --bg-surface: #FFFFFF;
   --bg-subtle: #F1F5F9;
   --border-default: #E2E8F0;
-  --brand-emerald: #10B981;
-  --brand-emerald-dark: #059669;
+  --brand-red: #DC2626;
+  --brand-red-dark: #B91C1C;
   --accent-orange: #F97316;
-  --team-a: #2563EB;
-  --team-b: #EC4899;
+  --team-a: #DC2626;
+  --team-b: #334155;
   --text-primary: #0F172A;
   --text-secondary: #475569;
 }
@@ -30,12 +30,20 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
 @keyframes pulse-ready {
   0%, 100% {
-    box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.35), 0 4px 12px rgba(16, 185, 129, 0.15);
+    box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.35), 0 4px 12px rgba(220, 38, 38, 0.15);
   }
   50% {
-    box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.55), 0 6px 18px rgba(16, 185, 129, 0.30);
+    box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.55), 0 6px 18px rgba(220, 38, 38, 0.30);
   }
 }
 

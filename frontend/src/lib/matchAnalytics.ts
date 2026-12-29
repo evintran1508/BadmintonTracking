@@ -1,7 +1,5 @@
 import type { MatchDocument, PlayerInfo, Rally, Shot } from "../types/match";
 
-export type ConfidenceTier = "Cao" | "Khá" | "Trung bình" | "Thấp" | "Thủ công" | "Chưa đo được" | "Thấp (Ước lượng)";
-
 export type EndReason = "winner" | "unforced_error" | "forced_error" | "unknown";
 
 export interface SessionEdits {
@@ -39,13 +37,13 @@ export interface PlayerComputedStat {
   name: string;
   team: "A" | "B";
   color: string;
-  totalDistanceM: number;
-  avgSpeedMps: number;
-  maxSpeedMps: number;
-  avgSpeedKmh: number;
-  maxSpeedKmh: number;
+  totalDistanceM: number | null;
+  avgSpeedMps: number | null;
+  maxSpeedMps: number | null;
+  avgSpeedKmh: number | null;
+  maxSpeedKmh: number | null;
   kcalTotal: number | null;
-  zonesPct: { front: number; mid: number; back: number };
+  zonesPct: { front: number; mid: number; back: number } | null;
   shotCount: number;
   smashCount: number;
   maxSmashKmh: number | null;
@@ -59,6 +57,7 @@ export interface PlayerComputedStat {
 }
 
 export interface MatchAnalyticsResult {
+  isCalibrated: boolean;
   score: { teamA: number; teamB: number };
   streaks: { maxStreakA: number; maxStreakB: number };
   ralliesCount: number;
@@ -87,8 +86,8 @@ export interface MatchAnalyticsResult {
     shotType: string;
     speedKmh: number | null;
   } | null;
-  totalDistanceM: number;
-  maxPlayerSpeedMps: number;
+  totalDistanceM: number | null;
+  maxPlayerSpeedMps: number | null;
   speedTimeline: Array<Record<string, number | string>>;
   shotDistribution: Array<{ type: string; label: string; count: number; A: number; B: number }>;
   attackDefense: { attackShots: number; defenseShots: number; attackPct: number | null };
@@ -100,11 +99,14 @@ export interface MatchAnalyticsResult {
     netKing: PlayerComputedStat | null;
   };
   confidence: {
-    court: ConfidenceTier;
-    movement: ConfidenceTier;
-    shuttleSpeed: ConfidenceTier;
-    shotTypes: ConfidenceTier;
-    winnerError: ConfidenceTier;
+    rallies: string;
+    contacts: string;
+    smashSpeed: string;
+    court: string;
+    movement: string;
+    shuttleSpeed: string;
+    shotTypes: string;
+    winnerError: string;
   };
 }
 
@@ -131,24 +133,18 @@ const ATTACK_SHOTS = new Set(["Smash", "Drop", "Net"]);
 const DEFENSE_SHOTS = new Set(["Clear", "Lift"]);
 
 export const SHOT_TYPE_META: Record<string, { label: string; shortLabel: string; color: string }> = {
-  Smash: { label: "Đập cầu (Smash)", shortLabel: "SMASH", color: "#F97316" },
-  Drive: { label: "Phản tạt (Drive)", shortLabel: "DRIVE", color: "#2563EB" },
-  Clear: { label: "Phông cầu (Clear)", shortLabel: "CLEAR", color: "#10B981" },
-  Drop: { label: "Bỏ nhỏ (Drop)", shortLabel: "DROP SHOT", color: "#8B5CF6" },
-  Net: { label: "Bắt lưới (Net Shot)", shortLabel: "NET SHOT", color: "#06B6D4" },
-  Lift: { label: "Phòng thủ (Lift)", shortLabel: "LIFT", color: "#14B8A6" },
-  Serve: { label: "Giao cầu (Serve)", shortLabel: "SERVE", color: "#EAB308" },
+  Smash: { label: "Đập cầu (Smash)", shortLabel: "Đập cầu", color: "#DC2626" },
+  Drive: { label: "Tạt cầu (Drive)", shortLabel: "Tạt cầu", color: "#2563EB" },
+  Clear: { label: "Phông cầu (Clear)", shortLabel: "Phông cầu", color: "#10B981" },
+  Drop: { label: "Bỏ nhỏ (Drop)", shortLabel: "Bỏ nhỏ", color: "#8B5CF6" },
+  Net: { label: "Gài lưới (Net)", shortLabel: "Gài lưới", color: "#0EA5E9" },
+  Lift: { label: "Lẩy cầu (Lift)", shortLabel: "Lẩy cầu", color: "#14B8A6" },
+  Serve: { label: "Giao cầu (Serve)", shortLabel: "Giao cầu", color: "#F59E0B" },
+  Unknown: { label: "Chưa phân loại", shortLabel: "Chưa phân loại", color: "#64748B" },
 };
 
-export function inferShotType(shot: Shot, index: number): string {
-  if (shot.shot_type) return shot.shot_type;
-  if (index === 0 && (shot.speed_kmh === null || shot.speed_kmh < 105)) return "Serve";
-  const spd = shot.speed_kmh;
-  if (spd !== null && spd >= 78) return "Smash";
-  const distNet = shot.to_court_m ? Math.abs(shot.to_court_m[1] - 6.7) : 3.0;
-  if (distNet <= 2.4 && (spd === null || spd < 75)) return "Drop";
-  if (distNet >= 3.8) return "Clear";
-  return "Drive";
+export function reportedShotType(shot: Shot): NonNullable<Shot["shot_type"]> | "Unknown" {
+  return shot.shot_type ?? "Unknown";
 }
 
 function inferEndReason(
@@ -164,6 +160,7 @@ function inferEndReason(
   const lastShot = rallyShots[rallyShots.length - 1];
   const lastTeam = lastShot.player_id === "p1" || lastShot.player_id === "p2" ? "A" : "B";
   if (lastTeam === wt) return { reason: "winner", source: "estimated" };
+  if (!lastShot.to_court_m) return { reason: "unknown", source: "estimated" };
   const [tx, ty] = lastShot.to_court_m;
   if (tx >= 0 && tx <= dims.width && ty >= 0 && ty <= dims.length) {
     return { reason: "forced_error", source: "estimated" };
@@ -172,21 +169,21 @@ function inferEndReason(
 }
 
 function evaluateStyle(
-  zones: { front: number; mid: number; back: number },
-  distM: number,
+  zones: { front: number; mid: number; back: number } | null,
+  distM: number | null,
   maxShotKmh: number | null,
   smashCount: number
 ): { badge: string; desc: string } {
   if ((maxShotKmh !== null && maxShotKmh >= 120) || smashCount >= 2) {
     return { badge: "Tấn công cuối sân", desc: "Chủ động đập cầu tốc độ cao dứt điểm." };
   }
-  if (zones.front >= 38) {
+  if (zones && zones.front >= 38) {
     return { badge: "Kiểm soát lưới", desc: "Bám lưới chủ động, bắt bài và bỏ nhỏ tốt." };
   }
-  if (zones.back >= 45) {
+  if (zones && zones.back >= 45) {
     return { badge: "Điều cầu cuối sân", desc: "Bao quát sân sau, phông cầu sâu tạo khoảng trống." };
   }
-  if (distM >= 22) {
+  if (distM !== null && distM >= 22) {
     return { badge: "Di chuyển rộng", desc: "Phạm vi bao sân lớn, hỗ trợ phòng thủ bền bỉ." };
   }
   return { badge: "Lối chơi cân bằng", desc: "Phân bổ vị trí hài hòa giữa công và thủ." };
@@ -338,8 +335,8 @@ export function computeMatchAnalytics(rawDoc: MatchDocument, edits?: SessionEdit
   let totalAttack = 0;
   let totalDefense = 0;
 
-  doc.shots.forEach((s, idx) => {
-    const st = inferShotType(s, idx);
+  doc.shots.forEach((s) => {
+    const st = reportedShotType(s);
     const p = playerMap[s.player_id];
     const team: "A" | "B" = p?.team || (s.player_id === "p1" || s.player_id === "p2" ? "A" : "B");
     if (!distByType[st]) distByType[st] = { total: 0, A: 0, B: 0 };
@@ -371,12 +368,13 @@ export function computeMatchAnalytics(rawDoc: MatchDocument, edits?: SessionEdit
   });
   if (!bestShotRaw && doc.shots.length > 0) bestShotRaw = doc.shots[0];
 
+  const isCalibrated = doc.court?.calibrated !== false && Boolean(doc.court?.homography_img_to_court);
   const players: PlayerComputedStat[] = doc.players.map((p: PlayerInfo) => {
     const ps = doc.summary?.[p.id] || {
-      total_distance_m: 0,
-      avg_speed_mps: 0,
-      max_speed_mps: 0,
-      zones_pct: { front: 0, mid: 0, back: 0 },
+      total_distance_m: isCalibrated ? 0 : null,
+      avg_speed_mps: isCalibrated ? 0 : null,
+      max_speed_mps: isCalibrated ? 0 : null,
+      zones_pct: isCalibrated ? { front: 0, mid: 0, back: 0 } : null,
       kcal_total: null,
     };
     const pShots = doc.shots.filter((s) => s.player_id === p.id);
@@ -386,8 +384,8 @@ export function computeMatchAnalytics(rawDoc: MatchDocument, edits?: SessionEdit
     const pSmashSpd: number[] = [];
     const pAllSpd: number[] = [];
 
-    pShots.forEach((s, i) => {
-      const st = inferShotType(s, i);
+    pShots.forEach((s) => {
+      const st = reportedShotType(s);
       pTypes[st] = (pTypes[st] || 0) + 1;
       if (ATTACK_SHOTS.has(st)) pAtt += 1;
       else if (DEFENSE_SHOTS.has(st)) pDef += 1;
@@ -399,7 +397,11 @@ export function computeMatchAnalytics(rawDoc: MatchDocument, edits?: SessionEdit
 
     const maxShotKmh = pAllSpd.length ? Math.max(...pAllSpd) : null;
     const maxSmashKmh = pSmashSpd.length ? Math.max(...pSmashSpd) : null;
-    const style = evaluateStyle(ps.zones_pct, ps.total_distance_m, maxShotKmh, pTypes.Smash || 0);
+    const distVal = ps.total_distance_m !== null && ps.total_distance_m !== undefined ? Number(ps.total_distance_m.toFixed(2)) : null;
+    const avgMpsVal = ps.avg_speed_mps !== null && ps.avg_speed_mps !== undefined ? Number(ps.avg_speed_mps.toFixed(2)) : null;
+    const maxMpsVal = ps.max_speed_mps !== null && ps.max_speed_mps !== undefined ? Number(ps.max_speed_mps.toFixed(2)) : null;
+    const zonesVal = ps.zones_pct ?? (isCalibrated ? { front: 0, mid: 0, back: 0 } : null);
+    const style = evaluateStyle(zonesVal, distVal, maxShotKmh, pTypes.Smash || 0);
     const adDenom = pAtt + pDef;
 
     return {
@@ -407,13 +409,13 @@ export function computeMatchAnalytics(rawDoc: MatchDocument, edits?: SessionEdit
       name: p.name,
       team: p.team,
       color: colorMap[p.id] || p.color,
-      totalDistanceM: Number((ps.total_distance_m || 0).toFixed(2)),
-      avgSpeedMps: Number((ps.avg_speed_mps || 0).toFixed(2)),
-      maxSpeedMps: Number((ps.max_speed_mps || 0).toFixed(2)),
-      avgSpeedKmh: Number(((ps.avg_speed_mps || 0) * 3.6).toFixed(1)),
-      maxSpeedKmh: Number(((ps.max_speed_mps || 0) * 3.6).toFixed(1)),
+      totalDistanceM: distVal,
+      avgSpeedMps: avgMpsVal,
+      maxSpeedMps: maxMpsVal,
+      avgSpeedKmh: avgMpsVal !== null ? Number((avgMpsVal * 3.6).toFixed(1)) : null,
+      maxSpeedKmh: maxMpsVal !== null ? Number((maxMpsVal * 3.6).toFixed(1)) : null,
       kcalTotal: ps.kcal_total ?? null,
-      zonesPct: ps.zones_pct || { front: 0, mid: 0, back: 0 },
+      zonesPct: zonesVal,
       shotCount: pShots.length,
       smashCount: pTypes.Smash || 0,
       maxSmashKmh: maxSmashKmh !== null ? Number(maxSmashKmh.toFixed(1)) : null,
@@ -438,32 +440,47 @@ export function computeMatchAnalytics(rawDoc: MatchDocument, edits?: SessionEdit
     };
     for (const p of doc.players) {
       const pf = fr.players?.[p.id];
-      entry[p.id] = pf ? Number((pf.speed_mps * 3.6).toFixed(1)) : 0;
+      entry[p.id] = isCalibrated && pf?.speed_mps !== null && pf?.speed_mps !== undefined
+        ? Number((pf.speed_mps * 3.6).toFixed(1))
+        : (pf?.energy ?? 0);
     }
     speedTimeline.push(entry);
   }
 
   // Awards
-  const byDist = [...players].sort((a, b) => b.totalDistanceM - a.totalDistanceM);
+  const byDist = [...players].sort((a, b) => (b.totalDistanceM ?? -1) - (a.totalDistanceM ?? -1));
   const byShots = [...players].sort((a, b) => b.shotCount - a.shotCount);
   const mvp = players.length
     ? [...players].sort((a, b) => {
-        const ra = byDist.findIndex((x) => x.id === a.id) + byShots.findIndex((x) => x.id === a.id);
-        const rb = byDist.findIndex((x) => x.id === b.id) + byShots.findIndex((x) => x.id === b.id);
-        return ra - rb || b.totalDistanceM - a.totalDistanceM;
+        const ra = (isCalibrated ? byDist.findIndex((x) => x.id === a.id) : 0) + byShots.findIndex((x) => x.id === a.id);
+        const rb = (isCalibrated ? byDist.findIndex((x) => x.id === b.id) : 0) + byShots.findIndex((x) => x.id === b.id);
+        return ra - rb || (b.totalDistanceM ?? 0) - (a.totalDistanceM ?? 0);
       })[0]
     : null;
-  const runningMachine = byDist[0] || null;
+  const runningMachine = isCalibrated ? (byDist[0] || null) : null;
   const bigHitter = byShots[0] || null;
-  const netKing = [...players].sort((a, b) => b.zonesPct.front - a.zonesPct.front)[0] || null;
+  const netKing = isCalibrated ? ([...players].sort((a, b) => (b.zonesPct?.front ?? 0) - (a.zonesPct?.front ?? 0))[0] || null) : null;
 
-  const reprojErr = doc.court?.reproj_error_m ?? 999;
-  const avgSpeedConf = doc.shots.length
-    ? doc.shots.reduce((acc, s) => acc + (s.speed_confidence || 0), 0) / doc.shots.length
-    : 0;
+  const possiblePositions = doc.frames.length * doc.players.length;
+  let trackedPositions = 0;
+  for (const frame of doc.frames) {
+    for (const player of doc.players) {
+      const sample = frame.players[player.id];
+      if (isCalibrated ? (sample?.bbox_px && sample.foot_court_m) : (sample?.bbox_px && sample?.foot_px)) trackedPositions++;
+    }
+  }
+  const visibleContacts = doc.shots.filter((shot) => {
+    const frame = doc.frames[shot.frame];
+    return frame?.court_visible !== false && frame?.shuttle?.visible && !frame.shuttle.interpolated
+      && frame.players[shot.player_id]?.bbox_px;
+  }).length;
+  const smashCount = smashByTeam.A + smashByTeam.B;
   const adTotal = totalAttack + totalDefense;
+  const validDists = players.map((p) => p.totalDistanceM).filter((v): v is number => v !== null);
+  const validSpeeds = players.map((p) => p.maxSpeedMps).filter((v): v is number => v !== null);
 
   return {
+    isCalibrated,
     score: { teamA: finalScoreA, teamB: finalScoreB },
     streaks: { maxStreakA, maxStreakB },
     ralliesCount: rallies.length,
@@ -489,12 +506,12 @@ export function computeMatchAnalytics(rawDoc: MatchDocument, edits?: SessionEdit
           playerId: bestShotRaw.player_id,
           playerName: playerMap[bestShotRaw.player_id]?.name || bestShotRaw.player_id,
           team: playerMap[bestShotRaw.player_id]?.team || "A",
-          shotType: inferShotType(bestShotRaw, bestShotRaw.idx - 1),
+          shotType: reportedShotType(bestShotRaw),
           speedKmh: bestShotRaw.speed_kmh,
         }
       : null,
-    totalDistanceM: Number(players.reduce((acc, p) => acc + p.totalDistanceM, 0).toFixed(2)),
-    maxPlayerSpeedMps: Number(Math.max(0, ...players.map((p) => p.maxSpeedMps)).toFixed(2)),
+    totalDistanceM: validDists.length ? Number(validDists.reduce((acc, v) => acc + v, 0).toFixed(2)) : null,
+    maxPlayerSpeedMps: validSpeeds.length ? Number(Math.max(...validSpeeds).toFixed(2)) : null,
     speedTimeline,
     shotDistribution: Object.entries(distByType)
       .map(([type, counts]) => ({
@@ -513,15 +530,25 @@ export function computeMatchAnalytics(rawDoc: MatchDocument, edits?: SessionEdit
     players,
     awards: { mvp, runningMachine, bigHitter, netKing },
     confidence: {
-      court: reprojErr <= 0.25 ? "Cao" : "Thấp",
-      movement: reprojErr <= 0.25 ? "Khá" : "Trung bình",
-      shuttleSpeed: measuredSpeeds.length
-        ? avgSpeedConf >= 0.6
-          ? "Trung bình"
-          : "Thấp"
-        : "Chưa đo được",
-      shotTypes: doc.shots.length ? "Thấp–TB" as ConfidenceTier : "Chưa đo được",
+      court:
+        isCalibrated && doc.court?.reproj_error_m !== null && doc.court?.reproj_error_m !== undefined && Number.isFinite(doc.court.reproj_error_m)
+          ? `Sai số chiếu ${doc.court.reproj_error_m.toFixed(3)} m`
+          : "Không căn sân (Tự động theo dõi người & cầu)",
+      rallies: "Pha do AI tách",
+      contacts: `${visibleContacts}/${doc.shots.length} cú thấy cả cầu và người`,
+      movement: possiblePositions ? `Có vị trí ở ${Math.round(100 * trackedPositions / possiblePositions)}% mẫu VĐV` : "Chưa đo được",
+      shuttleSpeed: `${measuredSpeeds.length}/${doc.shots.length} cú có tốc độ ước tính`,
+      smashSpeed: smashCount ? `${smashSpeeds.length}/${smashCount} Smash có tốc độ ước tính` : "Chưa ghi nhận Smash",
+      shotTypes: doc.shots.length ? "AI phân loại · chưa đối chiếu" : "Chưa ghi nhận cú đánh",
       winnerError: hasManualEdit ? "Thủ công" : "Thấp (Ước lượng)",
     },
   };
+}
+
+export function formatDurationVi(seconds: number): string {
+  const s = Math.max(1, Math.round(seconds || 0));
+  if (s < 60) return `${s} giây`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return rem > 0 ? `${m} phút ${rem} giây` : `${m} phút`;
 }

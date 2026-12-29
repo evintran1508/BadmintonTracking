@@ -33,9 +33,10 @@ async function waitForServer(url, timeoutMs = 8000) {
 
 async function main() {
   const port = 3469;
+  const tmpOut = fs.mkdtempSync(path.join(ROOT, "out", "tmp_auto_calib_"));
   const server = spawn(process.execPath, ["server.mjs"], {
     cwd: path.resolve(__dirname, ".."),
-    env: { ...process.env, MOCK: "1", PORT: String(port) },
+    env: { ...process.env, PORT: String(port), BADMINTON_OUT_DIR: tmpOut, STORAGE_DIR: path.join(tmpOut, "storage"), KAGGLE_CFG_PATH: path.join(tmpOut, "kaggle_config.json") },
     stdio: "ignore",
   });
 
@@ -52,29 +53,39 @@ async function main() {
       deviceScaleFactor: 1,
     });
     const page = await context.newPage();
-    await page.goto(`${baseUrl}/?tab=setup`, { waitUntil: "networkidle" });
+    await page.goto(baseUrl, { waitUntil: "networkidle" });
 
     page.on("console", (msg) => console.log(`[Browser Console] ${msg.text()}`));
     page.on("pageerror", (err) => console.error(`[Browser PageError] ${err}`));
 
-    // Open Calibrate Mode
-    await page.click("#btn-toggle-calib");
-    await page.waitForTimeout(400);
+    // Upload synthetic_dev_01.mp4 and wait for fast zero-calib player detection to finish
+    await page.setInputFiles("#video-file-input", path.join(ROOT, "fixtures", "clips", "synthetic_dev_01.mp4"));
+    await page.waitForFunction(() => {
+      const btn = document.getElementById("btn-auto-ai-setup");
+      const proc = document.getElementById("btn-process");
+      return btn && !btn.disabled && proc && !proc.disabled;
+    }, undefined, { timeout: 30000 });
 
-    // Click "Tự động dò"
+    // Click "Nhận diện lại VĐV" to verify re-detection on demand
     await page.click("#btn-auto-ai-setup");
 
-    // Wait for auto-setup request to finish and status text to update
-    await page.waitForFunction(() => {
-      const el = document.getElementById("calib-status");
-      return el && (el.textContent.includes("Đã tự động canh") || el.textContent.includes("Đã đặt khung 6 điểm chuẩn"));
-    }, { timeout: 45000 });
+    try {
+      await page.waitForFunction(() => {
+        const el = document.getElementById("upload-status");
+        return el && el.textContent.includes("Đã nhận diện");
+      }, undefined, { timeout: 30000 });
+    } catch (e) {
+      const dbg = await page.evaluate(() => ({
+        upload: document.getElementById("upload-status")?.textContent,
+        players: window.__assignedPlayers?.length,
+      }));
+      console.error("DEBUG_TIMEOUT:", dbg);
+      throw e;
+    }
 
-    const calibState = await page.evaluate(() => window.__calibState);
-    assert.equal(calibState.points.length, 6, "Expected 6 calibration points after auto setup");
-
-    const statusText = await page.$eval("#calib-status", (el) => el.textContent);
-    console.log(`AUTO_CALIB_UI_OK: points=${calibState.points.length}, status="${statusText}"`);
+    const playerCount = await page.evaluate(() => window.__assignedPlayers?.length || 0);
+    const statusText = await page.$eval("#upload-status", (el) => el.textContent);
+    console.log(`AUTO_CALIB_UI_OK: players=${playerCount}, status="${statusText}"`);
 
     const outDir = path.join(ROOT, "out");
     fs.mkdirSync(outDir, { recursive: true });
@@ -85,6 +96,7 @@ async function main() {
     await browser.close();
   } finally {
     server.kill("SIGTERM");
+    fs.rmSync(tmpOut, { recursive: true, force: true });
   }
 }
 

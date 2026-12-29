@@ -13,6 +13,7 @@ export interface SessionItem {
   mode: "singles" | "doubles";
   status: string;
   has_video: boolean;
+  thumbnail_url?: string;
   summary: Record<string, any>;
   edits: SessionEdits;
   has_pdf: boolean;
@@ -42,6 +43,19 @@ export interface CompareResult {
   }>;
 }
 
+function authHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra || {}) };
+  try {
+    const token = typeof localStorage !== "undefined" ? localStorage.getItem("smashlog_api_token") : null;
+    if (token && token.trim()) {
+      headers.Authorization = `Bearer ${token.trim()}`;
+    }
+  } catch {
+    // Ignore storage access errors in restricted browsers
+  }
+  return headers;
+}
+
 async function parseJsonSafe(res: Response) {
   const txt = await res.text();
   try {
@@ -51,8 +65,8 @@ async function parseJsonSafe(res: Response) {
   }
 }
 
-export async function fetchActiveMatch(sessionId?: string | null): Promise<MatchDocWithEmpty> {
-  const qs = sessionId ? `?session=${encodeURIComponent(sessionId)}` : "";
+export async function fetchActiveMatch(sessionId?: string | null, loadLast = false): Promise<MatchDocWithEmpty> {
+  const qs = sessionId ? `?session=${encodeURIComponent(sessionId)}` : loadLast ? "?load=last" : "";
   const res = await fetch(`/api/match${qs}`);
   const data = await parseJsonSafe(res);
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
@@ -60,18 +74,21 @@ export async function fetchActiveMatch(sessionId?: string | null): Promise<Match
 }
 
 export async function deleteActiveMatch(): Promise<void> {
-  const res = await fetch("/api/match", { method: "DELETE" });
+  const res = await fetch("/api/match", { method: "DELETE", headers: authHeaders() });
   if (!res.ok) throw new Error("Không xóa được dữ liệu trận hiện tại");
 }
 
 export async function autoSetupVideo(payload: {
   mode: "singles" | "doubles";
   useUploadedVideo: boolean;
+  draft_id?: string;
+  video_version?: string;
   currentFrame?: number;
+  max_frames?: number;
 }) {
   const res = await fetch("/api/auto-setup", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(payload),
   });
   const data = await parseJsonSafe(res);
@@ -82,7 +99,7 @@ export async function autoSetupVideo(payload: {
 export async function startAiProcess(payload: Record<string, any>) {
   const res = await fetch("/api/process", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(payload),
   });
   const data = await parseJsonSafe(res);
@@ -90,14 +107,20 @@ export async function startAiProcess(payload: Record<string, any>) {
   return data;
 }
 
-export async function cancelAiProcess() {
-  const res = await fetch("/api/cancel-process", { method: "POST" });
-  return parseJsonSafe(res);
+export async function cancelAiProcess(jobId?: string) {
+  const qs = jobId ? `?job_id=${encodeURIComponent(jobId)}` : "";
+  const res = await fetch(`/api/cancel-process${qs}`, { method: "POST", headers: authHeaders() });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) throw new Error(data.error || "Không hủy được phân tích");
+  return data;
 }
 
-export async function pollAiProcessStatus() {
-  const res = await fetch("/api/process-status");
-  return parseJsonSafe(res);
+export async function pollAiProcessStatus(jobId?: string) {
+  const qs = jobId ? `?job_id=${encodeURIComponent(jobId)}` : "";
+  const res = await fetch(`/api/process-status${qs}`);
+  const data = await parseJsonSafe(res);
+  if (!res.ok) throw new Error(data.error || "Không đọc được tiến độ phân tích");
+  return data;
 }
 
 export async function listSessions(params?: { mode?: string; q?: string }): Promise<SessionItem[]> {
@@ -119,7 +142,7 @@ export async function saveSessionMatch(payload: {
 }): Promise<SessionItem> {
   const res = await fetch("/api/sessions", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(payload),
   });
   const data = await parseJsonSafe(res);
@@ -144,7 +167,7 @@ export async function fetchSessionMatch(sessionId: string): Promise<MatchDocumen
 export async function updateSessionEdits(sessionId: string, edits: SessionEdits): Promise<SessionItem> {
   const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
     method: "PATCH",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(edits),
   });
   const data = await parseJsonSafe(res);
@@ -153,7 +176,7 @@ export async function updateSessionEdits(sessionId: string, edits: SessionEdits)
 }
 
 export async function deleteSessionById(sessionId: string): Promise<void> {
-  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE", headers: authHeaders() });
   const data = await parseJsonSafe(res);
   if (!res.ok) throw new Error(data.error || "Không xóa được buổi tập");
 }
@@ -166,8 +189,53 @@ export async function compareSessions(ids: string[]): Promise<CompareResult> {
 }
 
 export async function generateSessionPdf(sessionId: string): Promise<{ ok: boolean; pdf_url: string; size_bytes: number }> {
-  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/report/pdf`, { method: "POST" });
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/report/pdf`, {
+    method: "POST",
+    headers: authHeaders(),
+  });
   const data = await parseJsonSafe(res);
   if (!res.ok) throw new Error(data.error || "Không tạo được báo cáo PDF");
   return data;
+}
+
+export interface VideoExportStatus {
+  ok: boolean;
+  status: "IDLE" | "EXPORTING" | "READY" | "FAILED";
+  progress: number;
+  video_url?: string;
+  size_bytes?: number;
+  error?: string | null;
+}
+
+export async function startSessionVideoExport(
+  sessionId: string,
+  layers?: Record<string, boolean>
+): Promise<VideoExportStatus> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/export/video`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ layers: layers || {} }),
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) throw new Error(data.error || "Không xuất được video");
+  return data;
+}
+
+export async function pollSessionVideoExport(sessionId: string): Promise<VideoExportStatus> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/export/video/status`);
+  const data = await parseJsonSafe(res);
+  if (!res.ok) throw new Error(data.error || "Không kiểm tra được tiến độ xuất video");
+  return data;
+}
+
+export interface SystemStatus {
+  ok: boolean;
+  ready: boolean;
+  mode: "local" | "remote";
+  queue_depth: number;
+}
+
+export async function fetchSystemStatus(): Promise<SystemStatus> {
+  const res = await fetch("/api/system-status");
+  return parseJsonSafe(res);
 }
