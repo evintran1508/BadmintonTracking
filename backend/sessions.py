@@ -1,61 +1,135 @@
 from __future__ import annotations
 import argparse
-import contextlib
 import datetime as dt
 import json
 import pathlib
-import sqlite3
 import sys
 import uuid
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, List, Optional
 from backend.analytics import apply_session_edits, compute_session_analytics
+from backend.db import DatabaseBackend
+from backend.storage import StorageBackend, create_storage_backend
 
 
 def _utc_now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
 
 
-class SessionStore:
-    """SQLite-backed multi-session repository with non-destructive manual overrides."""
+def _pick_thumbnail_frame(match_doc: Optional[Dict[str, Any]]) -> int:
+    """Choose a representative full-court action frame (preferring a mid-rally Smash or third shot)."""
+    if not isinstance(match_doc, dict):
+        return 0
+    start_f = int((match_doc.get("video") or {}).get("start_frame", 0) or 0)
+    shots = match_doc.get("shots") or []
+    if shots:
+        chosen = next((s for s in shots if s.get("shot_type") == "Smash"), shots[len(shots) // 3])
+        return max(0, start_f + int(chosen.get("frame", 0) or 0))
+    frames = match_doc.get("frames") or []
+    return max(0, start_f + (len(frames) // 3))
 
-    def __init__(self, base_dir: pathlib.Path) -> None:
-        self.base_dir = base_dir
+
+def render_fallback_thumbnail(out_jpg: pathlib.Path, title: str = "") -> pathlib.Path:
+    """Render a clean 480x270 badminton court preview JPEG when source video is absent."""
+    import cv2
+    import numpy as np
+
+    out_jpg.parent.mkdir(parents=True, exist_ok=True)
+    w, h = 480, 270
+    canvas = np.zeros((h, w, 3), dtype=np.uint8)
+    canvas[:, :] = (28, 36, 30)
+
+    pts = np.array([[135, 52], [345, 52], [418, 224], [62, 224]], dtype=np.int32)
+    cv2.fillPoly(canvas, [pts], (48, 92, 62))
+    cv2.polylines(canvas, [pts], True, (220, 242, 226), 2, cv2.LINE_AA)
+    cv2.line(canvas, (101, 132), (379, 132), (180, 238, 252), 2, cv2.LINE_AA)
+    cv2.line(canvas, (240, 52), (240, 224), (200, 232, 208), 1, cv2.LINE_AA)
+    for (px, py), col in (
+        ((185, 178), (235, 99, 37)),
+        ((295, 182), (11, 158, 245)),
+        ((192, 92), (153, 72, 236)),
+        ((288, 90), (246, 92, 139)),
+    ):
+        cv2.circle(canvas, (px, py), 8, col, -1, cv2.LINE_AA)
+        cv2.circle(canvas, (px, py), 8, (255, 255, 255), 1, cv2.LINE_AA)
+
+    cv2.imwrite(str(out_jpg), canvas, [cv2.IMWRITE_JPEG_QUALITY, 86])
+    return out_jpg
+
+
+def extract_video_thumbnail(
+    video_path: Optional[pathlib.Path],
+    out_jpg: pathlib.Path,
+    target_frame: int = 0,
+    title: str = "",
+) -> pathlib.Path:
+    """Extract a bright 480x270 JPEG frame thumbnail from video_path (or court fallback)."""
+    import cv2
+
+    if not video_path or not video_path.exists():
+        return render_fallback_thumbnail(out_jpg, title=title)
+
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return render_fallback_thumbnail(out_jpg, title=title)
+
+    try:
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        seek_candidates = []
+        if target_frame > 0:
+            seek_candidates.append(min(max(0, total_frames - 1), target_frame) if total_frames > 0 else target_frame)
+        if total_frames > 10:
+            seek_candidates.extend([int(total_frames * 0.35), int(total_frames * 0.55), 0])
+        else:
+            seek_candidates.append(0)
+
+        picked_frame = None
+        for idx in seek_candidates:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, idx if idx > 0 else 0)
+            ok, fr = cap.read()
+            if not ok or fr is None or fr.size == 0:
+                continue
+            picked_frame = fr
+            if float(fr.mean()) > 12.0:
+                break
+
+        if picked_frame is None:
+            return render_fallback_thumbnail(out_jpg, title=title)
+
+        fh, fw = picked_frame.shape[:2]
+        target_w, target_h = 480, 270
+        scale = max(target_w / max(1, fw), target_h / max(1, fh))
+        rw, rh = max(target_w, int(round(fw * scale))), max(target_h, int(round(fh * scale)))
+        resized = cv2.resize(picked_frame, (rw, rh), interpolation=cv2.INTER_AREA)
+        x0 = max(0, (rw - target_w) // 2)
+        y0 = max(0, (rh - target_h) // 2)
+        cropped = resized[y0 : y0 + target_h, x0 : x0 + target_w]
+
+        out_jpg.parent.mkdir(parents=True, exist_ok=True)
+        cv2.imwrite(str(out_jpg), cropped, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        return out_jpg
+    finally:
+        cap.release()
+
+
+class SessionStore:
+    """Dual-mode session repository (PostgreSQL/SQLite + S3/LocalStorage) with manual overrides."""
+
+    def __init__(
+        self,
+        base_dir: pathlib.Path,
+        db: Optional[DatabaseBackend] = None,
+        storage: Optional[StorageBackend] = None,
+    ) -> None:
+        self.base_dir = pathlib.Path(base_dir)
         self.base_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.base_dir / "jobs.sqlite"
-        self._init_schema()
+        self.db = db or DatabaseBackend(sqlite_path=self.db_path)
+        self.storage = storage or create_storage_backend(self.base_dir)
 
-    @contextlib.contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(str(self.db_path))
-        conn.row_factory = sqlite3.Row
-        try:
-            yield conn
-        finally:
-            conn.close()
-
-    def _init_schema(self) -> None:
-        with self._connect() as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS sessions (
-                    session_id TEXT PRIMARY KEY,
-                    title TEXT NOT NULL,
-                    notes TEXT NOT NULL DEFAULT '',
-                    played_at TEXT NOT NULL,
-                    mode TEXT NOT NULL DEFAULT 'doubles',
-                    status TEXT NOT NULL DEFAULT 'COMPLETED',
-                    video_path TEXT NOT NULL DEFAULT '',
-                    browser_video_path TEXT NOT NULL DEFAULT '',
-                    match_json_path TEXT NOT NULL,
-                    summary_json TEXT NOT NULL,
-                    edits_json TEXT NOT NULL DEFAULT '{}',
-                    pdf_path TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                )
-                """
-            )
-            conn.commit()
+    def _is_ref_present(self, ref: Optional[str]) -> bool:
+        if not ref:
+            return False
+        return self.storage.exists(str(ref))
 
     def save_session(
         self,
@@ -76,13 +150,44 @@ class SessionStore:
         m_path.parent.mkdir(parents=True, exist_ok=True)
         m_path.write_text(json.dumps(match_doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
+        thumb_src = None
+        for candidate in (
+            browser_video_path,
+            video_path,
+            sess_dir / "browser.mp4",
+            sess_dir / "input.mp4",
+        ):
+            if candidate and candidate.exists():
+                thumb_src = candidate
+                break
+        thumb_frame = _pick_thumbnail_frame(match_doc)
+        thumb_local = sess_dir / "thumb.jpg"
+        try:
+            extract_video_thumbnail(thumb_src, thumb_local, target_frame=thumb_frame, title=title or "")
+        except Exception:
+            pass
+
+        match_ref = str(m_path)
+        video_ref = str(video_path or "")
+        browser_ref = str(browser_video_path or "")
+        if self.storage.backend_name == "s3":
+            match_ref = self.storage.put_file(f"sessions/{sid}/match.json", m_path, "application/json")
+            if video_path and video_path.exists():
+                video_ref = self.storage.put_file(f"sessions/{sid}/input.mp4", video_path, "video/mp4")
+            if browser_video_path and browser_video_path.exists():
+                browser_ref = self.storage.put_file(f"sessions/{sid}/browser.mp4", browser_video_path, "video/mp4")
+            if thumb_local.exists():
+                self.storage.put_file(f"sessions/{sid}/thumb.jpg", thumb_local, "image/jpeg")
+
         now = _utc_now_iso()
         mode = str(match_doc.get("court", {}).get("mode") or "doubles")
         default_title = title or f"Buổi tập {now[:10]} ({'Đôi' if mode == 'doubles' else 'Đơn'})"
         summary = compute_session_analytics(match_doc, edits={})
 
-        with self._connect() as conn:
-            existing = conn.execute("SELECT created_at, edits_json FROM sessions WHERE session_id = ?", (sid,)).fetchone()
+        with self.db.connect() as conn:
+            existing = conn.fetchone(
+                "SELECT created_at, edits_json FROM sessions WHERE session_id = ?", (sid,)
+            )
             created_at = existing["created_at"] if existing else now
             edits_json = existing["edits_json"] if existing else "{}"
             if existing:
@@ -101,9 +206,9 @@ class SessionStore:
                         notes,
                         played_at or now,
                         mode,
-                        str(video_path or ""),
-                        str(browser_video_path or ""),
-                        str(m_path),
+                        video_ref,
+                        browser_ref,
+                        match_ref,
                         json.dumps(summary, ensure_ascii=False),
                         now,
                         sid,
@@ -125,9 +230,9 @@ class SessionStore:
                         notes,
                         played_at or now,
                         mode,
-                        str(video_path or ""),
-                        str(browser_video_path or ""),
-                        str(m_path),
+                        video_ref,
+                        browser_ref,
+                        match_ref,
                         json.dumps(summary, ensure_ascii=False),
                         created_at,
                         now,
@@ -136,24 +241,77 @@ class SessionStore:
             conn.commit()
         return self.get_session(sid)
 
-    def _row_to_dict(self, row: sqlite3.Row) -> Dict[str, Any]:
+    def _row_to_dict(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        sid = str(row["session_id"])
         return {
-            "session_id": row["session_id"],
+            "session_id": sid,
             "title": row["title"],
             "notes": row["notes"],
             "played_at": row["played_at"],
             "mode": row["mode"],
             "status": row["status"],
             "has_video": bool(
-                (row["browser_video_path"] and pathlib.Path(row["browser_video_path"]).exists())
-                or (row["video_path"] and pathlib.Path(row["video_path"]).exists())
+                self._is_ref_present(row.get("browser_video_path"))
+                or self._is_ref_present(row.get("video_path"))
             ),
+            "thumbnail_url": f"/api/sessions/{sid}/thumb.jpg",
             "summary": json.loads(row["summary_json"] or "{}"),
             "edits": json.loads(row["edits_json"] or "{}"),
-            "has_pdf": bool(row["pdf_path"] and pathlib.Path(row["pdf_path"]).exists()),
+            "has_pdf": self._is_ref_present(row.get("pdf_path")),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
+
+    def resolve_video_path(self, session_id: str) -> Optional[pathlib.Path]:
+        row = self.get_raw_row(session_id)
+        if not row:
+            return None
+        for col in ("browser_video_path", "video_path"):
+            ref = str(row.get(col) or "")
+            if ref:
+                resolved = self.storage.resolve_local_path(ref)
+                if resolved and resolved.exists():
+                    return resolved
+        return None
+
+    def resolve_pdf_path(self, session_id: str) -> Optional[pathlib.Path]:
+        row = self.get_raw_row(session_id)
+        if not row or not row.get("pdf_path"):
+            return None
+        resolved = self.storage.resolve_local_path(str(row["pdf_path"]))
+        return resolved if resolved and resolved.exists() else None
+
+    def ensure_thumbnail(self, session_id: str) -> Optional[pathlib.Path]:
+        row = self.get_raw_row(session_id)
+        if not row:
+            return None
+        sess_dir = self.base_dir / session_id
+        thumb_path = sess_dir / "thumb.jpg"
+        if thumb_path.exists() and thumb_path.stat().st_size > 0:
+            return thumb_path
+        if self.storage.backend_name == "s3":
+            s3_thumb = f"sessions/{session_id}/thumb.jpg"
+            if self.storage.exists(f"s3://{getattr(self.storage, 'bucket', 'smashlog')}/{s3_thumb}"):
+                cached = self.storage.resolve_local_path(f"s3://{getattr(self.storage, 'bucket', 'smashlog')}/{s3_thumb}")
+                if cached and cached.exists():
+                    return cached
+
+        vid_src: Optional[pathlib.Path] = self.resolve_video_path(session_id)
+        if vid_src is None:
+            for cand in (sess_dir / "browser.mp4", sess_dir / "input.mp4"):
+                if cand.exists():
+                    vid_src = cand
+                    break
+        start_f = 0
+        try:
+            doc = self.get_session_match(session_id)
+            start_f = _pick_thumbnail_frame(doc)
+        except Exception:
+            start_f = 0
+        out = extract_video_thumbnail(vid_src, thumb_path, target_frame=start_f, title=row["title"])
+        if self.storage.backend_name == "s3" and out.exists():
+            self.storage.put_file(f"sessions/{session_id}/thumb.jpg", out, "image/jpeg")
+        return out
 
     def list_sessions(self, mode: Optional[str] = None, query: Optional[str] = None) -> List[Dict[str, Any]]:
         sql = "SELECT * FROM sessions"
@@ -170,13 +328,13 @@ class SessionStore:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY played_at DESC, created_at DESC"
 
-        with self._connect() as conn:
-            rows = conn.execute(sql, params).fetchall()
+        with self.db.connect() as conn:
+            rows = conn.fetchall(sql, params)
         return [self._row_to_dict(r) for r in rows]
 
-    def get_raw_row(self, session_id: str) -> Optional[sqlite3.Row]:
-        with self._connect() as conn:
-            return conn.execute("SELECT * FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+    def get_raw_row(self, session_id: str) -> Optional[Dict[str, Any]]:
+        with self.db.connect() as conn:
+            return conn.fetchone("SELECT * FROM sessions WHERE session_id = ?", (session_id,))
 
     def get_session(self, session_id: str) -> Dict[str, Any]:
         row = self.get_raw_row(session_id)
@@ -188,8 +346,9 @@ class SessionStore:
         row = self.get_raw_row(session_id)
         if not row:
             raise KeyError(f"Session not found: {session_id}")
-        m_path = pathlib.Path(row["match_json_path"])
-        if not m_path.exists():
+        m_ref = str(row["match_json_path"])
+        m_path = self.storage.resolve_local_path(m_ref)
+        if not m_path or not m_path.exists():
             raise FileNotFoundError(f"Match JSON missing for {session_id}")
         raw_doc = json.loads(m_path.read_text(encoding="utf-8"))
         edits = json.loads(row["edits_json"] or "{}")
@@ -214,16 +373,17 @@ class SessionStore:
                 else:
                     edits[key] = patch[key]
 
-        m_path = pathlib.Path(row["match_json_path"])
+        m_path = self.storage.resolve_local_path(str(row["match_json_path"]))
+        if not m_path or not m_path.exists():
+            raise FileNotFoundError(f"Match JSON missing for {session_id}")
         raw_doc = json.loads(m_path.read_text(encoding="utf-8"))
         summary = compute_session_analytics(raw_doc, edits=edits)
         now = _utc_now_iso()
 
-        # Invalidate cached PDF so next export reflects edits
-        if row["pdf_path"]:
-            pathlib.Path(row["pdf_path"]).unlink(missing_ok=True)
+        if row.get("pdf_path"):
+            self.storage.delete(str(row["pdf_path"]))
 
-        with self._connect() as conn:
+        with self.db.connect() as conn:
             conn.execute(
                 """
                 UPDATE sessions
@@ -231,18 +391,30 @@ class SessionStore:
                     pdf_path = '', updated_at = ?
                 WHERE session_id = ?
                 """,
-                (title, notes, played_at, json.dumps(edits, ensure_ascii=False), json.dumps(summary, ensure_ascii=False), now, session_id),
+                (
+                    title,
+                    notes,
+                    played_at,
+                    json.dumps(edits, ensure_ascii=False),
+                    json.dumps(summary, ensure_ascii=False),
+                    now,
+                    session_id,
+                ),
             )
             conn.commit()
         return self.get_session(session_id)
 
-    def set_pdf_path(self, session_id: str, pdf_path: pathlib.Path) -> None:
-        with self._connect() as conn:
+    def set_pdf_path(self, session_id: str, pdf_path: pathlib.Path) -> str:
+        pdf_ref = str(pdf_path)
+        if self.storage.backend_name == "s3" and pdf_path.exists():
+            pdf_ref = self.storage.put_file(f"sessions/{session_id}/report.pdf", pdf_path, "application/pdf")
+        with self.db.connect() as conn:
             conn.execute(
                 "UPDATE sessions SET pdf_path = ?, updated_at = ? WHERE session_id = ?",
-                (str(pdf_path), _utc_now_iso(), session_id),
+                (pdf_ref, _utc_now_iso(), session_id),
             )
             conn.commit()
+        return pdf_ref
 
     def compare_sessions(self, session_ids: List[str]) -> Dict[str, Any]:
         items = [self.get_session(sid) for sid in session_ids]
@@ -286,18 +458,14 @@ class SessionStore:
         row = self.get_raw_row(session_id)
         if not row:
             raise KeyError(f"Session not found: {session_id}")
+        (self.base_dir / session_id / "thumb.jpg").unlink(missing_ok=True)
         for key in ("video_path", "browser_video_path", "match_json_path", "pdf_path"):
-            raw_p = row[key]
-            if not raw_p:
-                continue
-            p = pathlib.Path(raw_p)
-            p.unlink(missing_ok=True)
-            if p.parent.exists() and p.parent != self.base_dir and p.parent.name == session_id:
-                try:
-                    p.parent.rmdir()
-                except OSError:
-                    pass
-        with self._connect() as conn:
+            raw_p = row.get(key)
+            if raw_p:
+                self.storage.delete(str(raw_p))
+        if self.storage.backend_name == "s3":
+            self.storage.delete_prefix(f"sessions/{session_id}/")
+        with self.db.connect() as conn:
             conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
             conn.commit()
         return {"deleted": session_id}
@@ -333,6 +501,9 @@ def _cli() -> int:
     p_del = sub.add_parser("delete")
     p_del.add_argument("session_id")
 
+    p_thumb = sub.add_parser("thumb")
+    p_thumb.add_argument("session_id")
+
     args = parser.parse_args()
     store = SessionStore(pathlib.Path(args.storage_dir))
 
@@ -356,6 +527,9 @@ def _cli() -> int:
         print(json.dumps(store.compare_sessions(ids), ensure_ascii=False))
     elif args.cmd == "delete":
         print(json.dumps(store.delete_session(args.session_id), ensure_ascii=False))
+    elif args.cmd == "thumb":
+        tp = store.ensure_thumbnail(args.session_id)
+        print(json.dumps({"path": str(tp) if tp else None}, ensure_ascii=False))
     return 0
 
 

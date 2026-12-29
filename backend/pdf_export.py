@@ -34,7 +34,6 @@ def _render_fallback_html(session: Dict[str, Any], match_doc: Dict[str, Any]) ->
     analytics = compute_session_analytics(match_doc, edits=session.get("edits"))
     title = html_lib.escape(str(session.get("title") or "Báo cáo phân tích cầu lông"))
     played_at = html_lib.escape(str(session.get("played_at") or "")[:10])
-    sc = analytics["score"]
     smash_spd = f"{analytics['max_smash_kmh']} km/h" if analytics["max_smash_kmh"] is not None else "Chưa đo được"
     longest = analytics["longest_rally"]
     longest_txt = f"{longest['shot_count']} cú ({longest['duration_sec']}s)" if longest else "Chưa đo được"
@@ -62,7 +61,7 @@ def _render_fallback_html(session: Dict[str, Any], match_doc: Dict[str, Any]) ->
   @page {{ size: A4; margin: 12mm; }}
   body {{ font-family: "Segoe UI", Arial, sans-serif; color: #0f172a; background: #ffffff; margin: 0; }}
   .hero {{ background: #f7fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 18px; margin-bottom: 16px; }}
-  .badge {{ display: inline-block; background: #ecfdf5; color: #047857; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; }}
+  .badge {{ display: inline-block; background: #fef2f2; color: #b91c1c; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; }}
   .kpis {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px; }}
   .kpi {{ border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px; }}
   .kpi-val {{ font-size: 20px; font-weight: 700; color: #0f172a; }}
@@ -76,10 +75,10 @@ def _render_fallback_html(session: Dict[str, Any], match_doc: Dict[str, Any]) ->
   <div class="hero">
     <span class="badge">CourtVision — Báo cáo phân tích cầu lông</span>
     <h1>{title}</h1>
-    <p>Ngày: {played_at} · Chế độ: {html_lib.escape(str(analytics['mode']))} · Tỷ số: Đội A {sc['teamA']} - {sc['teamB']} Đội B</p>
+    <p>Ngày: {played_at} · Chế độ: {html_lib.escape(str(analytics['mode']))} · Tổng chạm cầu: {analytics['shots_count']} chạm ({analytics['rallies_count']} pha cầu)</p>
   </div>
   <div class="kpis">
-    <div class="kpi"><div class="kpi-lbl">Tỷ số</div><div class="kpi-val">{sc['teamA']} - {sc['teamB']}</div></div>
+    <div class="kpi"><div class="kpi-lbl">Tổng chạm cầu</div><div class="kpi-val">{analytics['shots_count']}</div></div>
     <div class="kpi"><div class="kpi-lbl">Smash cao nhất</div><div class="kpi-val">{smash_spd}</div></div>
     <div class="kpi"><div class="kpi-lbl">Tổng quãng đường</div><div class="kpi-val">{analytics['total_distance_m']} m</div></div>
     <div class="kpi"><div class="kpi-lbl">Pha dài nhất</div><div class="kpi-val">{longest_txt}</div></div>

@@ -1,22 +1,144 @@
 services:
-  badminton-studio:
+  web:
     build:
       context: .
       dockerfile: Dockerfile
-    image: badminton-tracking:latest
-    container_name: badminton-studio
+      target: web
+    image: smashlog-web:latest
+    container_name: smashlog-web
     restart: unless-stopped
     ports:
-      - "${HOST_PORT:-3001}:3000"
-      - "8000:8000"
+      - "${HOST_PORT:-3001}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: api
+    image: smashlog-api:latest
+    container_name: smashlog-api
+    restart: unless-stopped
+    ports:
+      - "${API_PORT:-8000}:8000"
     environment:
-      - PORT=3000
       - PYTHONUNBUFFERED=1
+      - DATABASE_URL=${DATABASE_URL:-postgresql://smashlog:smashlog_dev@postgres:5432/smashlog}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - RQ_QUEUE_NAME=${RQ_QUEUE_NAME:-badminton-ai}
+      - RQ_JOB_TIMEOUT_SEC=${RQ_JOB_TIMEOUT_SEC:-1800}
+      - OBJECT_STORAGE_URL=${OBJECT_STORAGE_URL:-http://minio:9000}
+      - OBJECT_STORAGE_ACCESS_KEY=${OBJECT_STORAGE_ACCESS_KEY:-minioadmin}
+      - OBJECT_STORAGE_SECRET_KEY=${OBJECT_STORAGE_SECRET_KEY:-minioadmin}
+      - OBJECT_STORAGE_BUCKET=${OBJECT_STORAGE_BUCKET:-smashlog}
+      - OBJECT_STORAGE_REGION=${OBJECT_STORAGE_REGION:-us-east-1}
+      - AUTH_REQUIRED=${AUTH_REQUIRED:-false}
+      - API_AUTH_TOKEN=${API_AUTH_TOKEN:-}
+      - API_JWT_SECRET=${API_JWT_SECRET:-}
+      - RATE_LIMIT_ENABLED=${RATE_LIMIT_ENABLED:-true}
+      - RATE_LIMIT_UPLOAD_PER_HOUR=${RATE_LIMIT_UPLOAD_PER_HOUR:-20}
+      - RATE_LIMIT_PROCESS_PER_HOUR=${RATE_LIMIT_PROCESS_PER_HOUR:-20}
+      - RATE_LIMIT_EXPORT_PER_HOUR=${RATE_LIMIT_EXPORT_PER_HOUR:-30}
+      - RATE_LIMIT_DEFAULT_PER_MIN=${RATE_LIMIT_DEFAULT_PER_MIN:-120}
     volumes:
       - ./out:/app/out
       - ./weights:/app/weights
-      - ./fixtures:/app/fixtures
-      - ./frontend/public:/app/frontend/public
-      - ./frontend/server.mjs:/app/frontend/server.mjs
-      - ./ai_core:/app/ai_core
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
 
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: worker
+    image: smashlog-worker:latest
+    container_name: smashlog-worker
+    restart: unless-stopped
+    stop_grace_period: 60s
+    environment:
+      - PYTHONUNBUFFERED=1
+      - DATABASE_URL=${DATABASE_URL:-postgresql://smashlog:smashlog_dev@postgres:5432/smashlog}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - RQ_QUEUE_NAME=${RQ_QUEUE_NAME:-badminton-ai}
+      - RQ_JOB_TIMEOUT_SEC=${RQ_JOB_TIMEOUT_SEC:-1800}
+      - OBJECT_STORAGE_URL=${OBJECT_STORAGE_URL:-http://minio:9000}
+      - OBJECT_STORAGE_ACCESS_KEY=${OBJECT_STORAGE_ACCESS_KEY:-minioadmin}
+      - OBJECT_STORAGE_SECRET_KEY=${OBJECT_STORAGE_SECRET_KEY:-minioadmin}
+      - OBJECT_STORAGE_BUCKET=${OBJECT_STORAGE_BUCKET:-smashlog}
+      - OBJECT_STORAGE_REGION=${OBJECT_STORAGE_REGION:-us-east-1}
+    volumes:
+      - ./out:/app/out
+      - ./weights:/app/weights
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  redis:
+    image: redis:7-alpine
+    container_name: smashlog-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: smashlog-postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB:-smashlog}
+      - POSTGRES_USER=${POSTGRES_USER:-smashlog}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-smashlog_dev}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-smashlog} -d ${POSTGRES_DB:-smashlog}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio:
+    image: minio/minio:latest
+    container_name: smashlog-minio
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    ports:
+      - "${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    environment:
+      - MINIO_ROOT_USER=${OBJECT_STORAGE_ACCESS_KEY:-minioadmin}
+      - MINIO_ROOT_PASSWORD=${OBJECT_STORAGE_SECRET_KEY:-minioadmin}
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/minio/health/live || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  pg_data:
+  redis_data:
+  minio_data:

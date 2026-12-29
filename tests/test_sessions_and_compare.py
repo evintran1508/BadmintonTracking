@@ -58,6 +58,12 @@ class TestSessionsCompareAndPdf(unittest.TestCase):
             self.assertEqual(list_res.status_code, 200)
             sessions = list_res.json()["sessions"]
             self.assertTrue(any(s["session_id"] == job_id for s in sessions))
+            sess_entry = next(s for s in sessions if s["session_id"] == job_id)
+            self.assertIn("thumbnail_url", sess_entry)
+            thumb_res = client.get(f"/api/sessions/{job_id}/thumb.jpg")
+            self.assertEqual(thumb_res.status_code, 200)
+            self.assertEqual(thumb_res.headers.get("content-type"), "image/jpeg")
+            self.assertTrue(thumb_res.content.startswith(b"\xff\xd8"))
 
             # 2. Save a second session for comparison
             doc2 = copy.deepcopy(self.mock_doc)
