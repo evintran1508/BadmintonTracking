@@ -25,10 +25,11 @@ class CalibPoint(BaseModel):
 
 class CourtMeta(BaseModel):
     mode: Literal["singles", "doubles"]
+    calibrated: Optional[bool] = True
     dims_m: CourtDims
-    calib_points: List[CalibPoint]
-    homography_img_to_court: List[float] = Field(min_length=9, max_length=9)
-    reproj_error_m: float = Field(ge=0)
+    calib_points: List[CalibPoint] = Field(default_factory=list)
+    homography_img_to_court: Optional[List[float]] = Field(default=None, min_length=9, max_length=9)
+    reproj_error_m: Optional[float] = Field(default=None, ge=0)
 
 
 class PlayerInfo(BaseModel):
@@ -57,8 +58,10 @@ class Shot(BaseModel):
     shot_type: Optional[Literal["Smash", "Clear", "Drop", "Drive", "Serve", "Lift", "Net"]] = None
     speed_kmh: Optional[float] = None
     speed_confidence: float = Field(ge=0.0, le=1.0)
-    from_court_m: Tuple[float, float]
-    to_court_m: Tuple[float, float]
+    from_court_m: Optional[Tuple[float, float]] = None
+    to_court_m: Optional[Tuple[float, float]] = None
+    contact_px: Optional[Tuple[float, float]] = None
+    landing_px: Optional[Tuple[float, float]] = None
     is_attack: Optional[bool] = None
 
 
@@ -67,17 +70,20 @@ class ShuttleFrame(BaseModel):
     y_px: Optional[float] = None
     visible: bool
     conf: float = Field(ge=0.0, le=1.0)
+    interpolated: Optional[bool] = None
 
 
 class PlayerFrame(BaseModel):
     bbox_px: Optional[Tuple[float, float, float, float]] = None
     foot_px: Optional[Tuple[float, float]] = None
     foot_court_m: Optional[Tuple[float, float]] = None
-    speed_mps: float = Field(ge=0.0)
-    dist_cum_m: float = Field(ge=0.0)
+    speed_mps: Optional[float] = Field(default=None, ge=0.0)
+    dist_cum_m: Optional[float] = Field(default=None, ge=0.0)
     energy: float = Field(ge=0.0, le=100.0)
     conf: float = Field(ge=0.0, le=1.0)
     kcal_cum: Optional[float] = Field(default=None, ge=0.0)
+    foot_from_pose: Optional[bool] = None
+    pose_px: Optional[List[Optional[Tuple[float, float]]]] = None
 
 
 class FrameRecord(BaseModel):
@@ -85,6 +91,7 @@ class FrameRecord(BaseModel):
     t: float = Field(ge=0.0)
     shuttle: ShuttleFrame
     players: Dict[str, PlayerFrame]
+    court_visible: Optional[bool] = None
 
 
 class ZonesPct(BaseModel):
@@ -94,10 +101,10 @@ class ZonesPct(BaseModel):
 
 
 class PlayerSummary(BaseModel):
-    total_distance_m: float = Field(ge=0.0)
-    avg_speed_mps: float = Field(ge=0.0)
-    max_speed_mps: float = Field(ge=0.0)
-    zones_pct: ZonesPct
+    total_distance_m: Optional[float] = Field(default=None, ge=0.0)
+    avg_speed_mps: Optional[float] = Field(default=None, ge=0.0)
+    max_speed_mps: Optional[float] = Field(default=None, ge=0.0)
+    zones_pct: Optional[ZonesPct] = None
     kcal_total: Optional[float] = Field(default=None, ge=0.0)
 
 
@@ -130,17 +137,18 @@ class MatchDocument(BaseModel):
                             f"{pf.kcal_cum} < {prev_kcal[pid]}"
                         )
                     prev_kcal[pid] = pf.kcal_cum
-                if pid in prev_dist and pf.dist_cum_m < prev_dist[pid] - 1e-6:
-                    raise ValueError(
-                        f"dist_cum_m decreased for player {pid} at frame {frame.i}: "
-                        f"{pf.dist_cum_m} < {prev_dist[pid]}"
-                    )
+                if pf.dist_cum_m is not None:
+                    if pid in prev_dist and pf.dist_cum_m < prev_dist[pid] - 1e-6:
+                        raise ValueError(
+                            f"dist_cum_m decreased for player {pid} at frame {frame.i}: "
+                            f"{pf.dist_cum_m} < {prev_dist[pid]}"
+                        )
+                    prev_dist[pid] = pf.dist_cum_m
                 if pid in prev_energy and pf.energy > prev_energy[pid] + 1e-6:
                     raise ValueError(
                         f"energy increased for player {pid} at frame {frame.i}: "
                         f"{pf.energy} > {prev_energy[pid]}"
                     )
-                prev_dist[pid] = pf.dist_cum_m
                 prev_energy[pid] = pf.energy
         return self
 

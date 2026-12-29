@@ -43,10 +43,10 @@ def generate_mock_dict(seed: int = 42) -> Dict[str, Any]:
     calib, h_flat, H_inv = _build_homography()
 
     players_meta = [
-        {"id": "p1", "name": "Foam", "team": "A", "color": "#22d3ee"},
-        {"id": "p2", "name": "Kotty", "team": "A", "color": "#facc15"},
-        {"id": "p3", "name": "Opp 1", "team": "B", "color": "#a78bfa"},
-        {"id": "p4", "name": "Opp 2", "team": "B", "color": "#4ade80"},
+        {"id": "p1", "name": "A1", "team": "A", "color": "#2563EB"},
+        {"id": "p2", "name": "A2", "team": "A", "color": "#F59E0B"},
+        {"id": "p3", "name": "B1", "team": "B", "color": "#EC4899"},
+        {"id": "p4", "name": "B2", "team": "B", "color": "#8B5CF6"},
     ]
 
     # Base anchors in court meters: Team A (near, Y > 6.7), Team B (far, Y < 6.7)
@@ -84,6 +84,8 @@ def generate_mock_dict(seed: int = 42) -> Dict[str, Any]:
         next_f = shot_frames[s_idx + 1] if s_idx + 1 < len(shot_frames) else 430
         fx, fy = pos_history[pid][f_num]
         tx, ty = pos_history[next_pid][next_f]
+        c_px = _court_to_px(H_inv, fx, fy)
+        l_px = _court_to_px(H_inv, tx, ty)
         shots.append(
             {
                 "idx": s_idx + 1,
@@ -95,6 +97,8 @@ def generate_mock_dict(seed: int = 42) -> Dict[str, Any]:
                 "speed_confidence": round(0.75 + 0.2 * ((s_idx % 3) / 2), 2),
                 "from_court_m": [round(fx, 2), round(fy, 2)],
                 "to_court_m": [round(tx, 2), round(ty, 2)],
+                "contact_px": [round(c_px[0], 1), round(c_px[1] - 60.0, 1)],
+                "landing_px": [round(l_px[0], 1), round(l_px[1], 1)],
             }
         )
 
@@ -173,6 +177,35 @@ def generate_mock_dict(seed: int = 42) -> Dict[str, Any]:
                 round(foot_x + bw / 2, 1),
                 round(foot_y, 1),
             ]
+            # Deterministic 13-joint pose [nose, L/R sh, L/R el, L/R wr, L/R hip, L/R knee, L/R ankle]
+            stride = math.sin(2 * math.pi * (0.6 * t) + (0.0 if pid in ("p1", "p3") else 1.4)) * (0.14 * bw)
+            swing_t = 0.0
+            for sh_item in shots:
+                if sh_item["player_id"] == pid and abs(i - sh_item["frame"]) <= 4:
+                    swing_t = max(swing_t, 1.0 - abs(i - sh_item["frame"]) / 4.0)
+            sh_y = foot_y - 0.72 * bh
+            hp_y = foot_y - 0.42 * bh
+            kn_y = foot_y - 0.21 * bh
+            nose = [round(foot_x, 1), round(foot_y - 0.88 * bh, 1)]
+            l_sh = [round(foot_x - 0.28 * bw, 1), round(sh_y, 1)]
+            r_sh = [round(foot_x + 0.28 * bw, 1), round(sh_y, 1)]
+            l_el = [round(foot_x - 0.40 * bw, 1), round(sh_y + 0.14 * bh, 1)]
+            l_wr = [round(foot_x - 0.36 * bw, 1), round(sh_y + 0.25 * bh, 1)]
+            r_el = [round(foot_x + 0.42 * bw + 0.10 * bw * swing_t, 1), round(sh_y + 0.13 * bh - 0.24 * bh * swing_t, 1)]
+            r_wr_x = foot_x + 0.48 * bw - 0.12 * bw * swing_t
+            r_wr_y = sh_y + 0.20 * bh - 0.42 * bh * swing_t
+            if swing_t > 0.2 and shuttle.get("x_px") is not None and shuttle.get("y_px") is not None:
+                r_wr_x = r_wr_x * (1.0 - 0.55 * swing_t) + float(shuttle["x_px"]) * (0.55 * swing_t)
+                r_wr_y = r_wr_y * (1.0 - 0.55 * swing_t) + float(shuttle["y_px"]) * (0.55 * swing_t)
+            r_wr = [round(r_wr_x, 1), round(r_wr_y, 1)]
+            l_hp = [round(foot_x - 0.18 * bw, 1), round(hp_y, 1)]
+            r_hp = [round(foot_x + 0.18 * bw, 1), round(hp_y, 1)]
+            l_kn = [round(foot_x - 0.22 * bw - stride * 0.5, 1), round(kn_y, 1)]
+            r_kn = [round(foot_x + 0.22 * bw + stride * 0.5, 1), round(kn_y, 1)]
+            l_ak = [round(foot_x - 0.24 * bw - stride, 1), round(foot_y, 1)]
+            r_ak = [round(foot_x + 0.24 * bw + stride, 1), round(foot_y, 1)]
+            pose_px = [nose, l_sh, r_sh, l_el, r_el, l_wr, r_wr, l_hp, r_hp, l_kn, r_kn, l_ak, r_ak]
+
             frame_players[pid] = {
                 "bbox_px": bbox,
                 "foot_px": [foot_x, foot_y],
@@ -182,9 +215,13 @@ def generate_mock_dict(seed: int = 42) -> Dict[str, Any]:
                 "energy": energy_cur[pid],
                 "conf": 0.94,
                 "kcal_cum": round(kcal_cum[pid], 3),
+                "pose_px": pose_px,
             }
 
-        frames.append({"i": i, "t": t, "shuttle": shuttle, "players": frame_players})
+        shuttle["interpolated"] = False
+        for player_frame in frame_players.values():
+            player_frame["foot_from_pose"] = True
+        frames.append({"i": i, "t": t, "shuttle": shuttle, "players": frame_players, "court_visible": True})
 
     summary: Dict[str, Any] = {}
     for p in players_meta:
@@ -214,6 +251,7 @@ def generate_mock_dict(seed: int = 42) -> Dict[str, Any]:
         },
         "court": {
             "mode": "doubles",
+            "calibrated": True,
             "dims_m": {"width": 6.1, "length": 13.4, "net_y": 6.7},
             "calib_points": calib,
             "homography_img_to_court": h_flat,

@@ -74,6 +74,18 @@
           "title": "Mode",
           "type": "string"
         },
+        "calibrated": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": true,
+          "title": "Calibrated"
+        },
         "dims_m": {
           "$ref": "#/$defs/CourtDims"
         },
@@ -85,26 +97,39 @@
           "type": "array"
         },
         "homography_img_to_court": {
-          "items": {
-            "type": "number"
-          },
-          "maxItems": 9,
-          "minItems": 9,
-          "title": "Homography Img To Court",
-          "type": "array"
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 9,
+              "minItems": 9,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Homography Img To Court"
         },
         "reproj_error_m": {
-          "minimum": 0,
-          "title": "Reproj Error M",
-          "type": "number"
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reproj Error M"
         }
       },
       "required": [
         "mode",
-        "dims_m",
-        "calib_points",
-        "homography_img_to_court",
-        "reproj_error_m"
+        "dims_m"
       ],
       "title": "CourtMeta",
       "type": "object"
@@ -130,6 +155,18 @@
           },
           "title": "Players",
           "type": "object"
+        },
+        "court_visible": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Court Visible"
         }
       },
       "required": [
@@ -216,14 +253,30 @@
           "title": "Foot Court M"
         },
         "speed_mps": {
-          "minimum": 0.0,
-          "title": "Speed Mps",
-          "type": "number"
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Speed Mps"
         },
         "dist_cum_m": {
-          "minimum": 0.0,
-          "title": "Dist Cum M",
-          "type": "number"
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dist Cum M"
         },
         "energy": {
           "maximum": 100.0,
@@ -249,11 +302,53 @@
           ],
           "default": null,
           "title": "Kcal Cum"
+        },
+        "foot_from_pose": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Foot From Pose"
+        },
+        "pose_px": {
+          "anyOf": [
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "prefixItems": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ],
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pose Px"
         }
       },
       "required": [
-        "speed_mps",
-        "dist_cum_m",
         "energy",
         "conf"
       ],
@@ -295,22 +390,54 @@
     "PlayerSummary": {
       "properties": {
         "total_distance_m": {
-          "minimum": 0.0,
-          "title": "Total Distance M",
-          "type": "number"
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Total Distance M"
         },
         "avg_speed_mps": {
-          "minimum": 0.0,
-          "title": "Avg Speed Mps",
-          "type": "number"
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Avg Speed Mps"
         },
         "max_speed_mps": {
-          "minimum": 0.0,
-          "title": "Max Speed Mps",
-          "type": "number"
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Speed Mps"
         },
         "zones_pct": {
-          "$ref": "#/$defs/ZonesPct"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ZonesPct"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "kcal_total": {
           "anyOf": [
@@ -326,12 +453,6 @@
           "title": "Kcal Total"
         }
       },
-      "required": [
-        "total_distance_m",
-        "avg_speed_mps",
-        "max_speed_mps",
-        "zones_pct"
-      ],
       "title": "PlayerSummary",
       "type": "object"
     },
@@ -495,32 +616,92 @@
           "type": "number"
         },
         "from_court_m": {
-          "maxItems": 2,
-          "minItems": 2,
-          "prefixItems": [
+          "anyOf": [
             {
-              "type": "number"
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
             },
             {
-              "type": "number"
+              "type": "null"
             }
           ],
-          "title": "From Court M",
-          "type": "array"
+          "default": null,
+          "title": "From Court M"
         },
         "to_court_m": {
-          "maxItems": 2,
-          "minItems": 2,
-          "prefixItems": [
+          "anyOf": [
             {
-              "type": "number"
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
             },
             {
-              "type": "number"
+              "type": "null"
             }
           ],
-          "title": "To Court M",
-          "type": "array"
+          "default": null,
+          "title": "To Court M"
+        },
+        "contact_px": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Contact Px"
+        },
+        "landing_px": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Landing Px"
         },
         "is_attack": {
           "anyOf": [
@@ -540,9 +721,7 @@
         "rally_id",
         "frame",
         "player_id",
-        "speed_confidence",
-        "from_court_m",
-        "to_court_m"
+        "speed_confidence"
       ],
       "title": "Shot",
       "type": "object"
@@ -582,6 +761,18 @@
           "minimum": 0.0,
           "title": "Conf",
           "type": "number"
+        },
+        "interpolated": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interpolated"
         }
       },
       "required": [

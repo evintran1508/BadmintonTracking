@@ -6,6 +6,8 @@ import shutil
 import subprocess
 from typing import Any, Dict, Tuple
 
+DEFAULT_MAX_DURATION_SEC = 900.0
+
 
 def resolve_ffmpeg_binaries() -> Tuple[str, str]:
     """Resolve `ffmpeg` and `ffprobe` from system PATH or project-local `tools/ffmpeg/`."""
@@ -64,7 +66,7 @@ def probe_video_stream(in_path: pathlib.Path) -> Dict[str, Any]:
 def normalize_video_h264(
     in_path: pathlib.Path,
     out_mp4_path: pathlib.Path,
-    max_duration_sec: float = 1800.0,
+    max_duration_sec: float = DEFAULT_MAX_DURATION_SEC,
 ) -> float:
     """Normalize uploaded video to H.264 + AAC MP4 (`+faststart`) via `ffmpeg`, preserving audio & rotation."""
     meta = probe_video_stream(in_path)
@@ -91,7 +93,9 @@ def normalize_video_h264(
             "-c:v",
             "libx264",
             "-preset",
-            "veryfast",
+            "ultrafast",
+            "-threads",
+            "0",
             "-pix_fmt",
             "yuv420p",
             "-movflags",
@@ -117,11 +121,14 @@ def normalize_video_h264(
 def ensure_browser_compatible_video(
     in_path: pathlib.Path,
     out_mp4_path: pathlib.Path,
-    max_duration_sec: float = 1800.0,
+    max_duration_sec: float = DEFAULT_MAX_DURATION_SEC,
 ) -> Dict[str, Any]:
     """Ensure video is encoded in standard H.264 + AAC (YUV420p) with faststart.
     Transcodes non-H.264 codecs (AV1, HEVC, VP9, etc.) or streams that OpenCV fails to read directly."""
     meta = probe_video_stream(in_path)
+    duration_sec = meta["duration_sec"]
+    if duration_sec > max_duration_sec:
+        raise PermissionError(f"Video dài {duration_sec:.1f}s vượt giới hạn {max_duration_sec}s")
     codec = str(meta.get("codec_name", "")).lower()
 
     # Test if OpenCV can directly decode frames without error
@@ -141,7 +148,10 @@ def ensure_browser_compatible_video(
         try:
             if in_path.resolve() != out_mp4_path.resolve():
                 out_mp4_path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(in_path, out_mp4_path)
+                if in_path.name.startswith("uploaded_raw"):
+                    os.replace(str(in_path), str(out_mp4_path))
+                else:
+                    shutil.copyfile(in_path, out_mp4_path)
         except Exception:
             shutil.copyfile(in_path, out_mp4_path)
         return {
