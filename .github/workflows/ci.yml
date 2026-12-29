@@ -23,8 +23,13 @@ jobs:
 
       - name: Install system media libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg libgl1 libglib2.0-0
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg libgl1 libglib2.0-0
+          else
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libgl1 libglib2.0-0
+          fi
 
       - name: Install CPU PyTorch and Python dependencies
         run: |
@@ -65,7 +70,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -74,8 +79,10 @@ jobs:
 
       - name: Install FFmpeg for HUD video export test
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg
+          fi
 
       - name: Install, typecheck, build, and test frontend
         working-directory: frontend
