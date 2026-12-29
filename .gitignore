@@ -10,3 +10,7 @@ tools/
 !fixtures/synthetic_walk_test.mp4
 !fixtures/real_walk_test.mp4
 !fixtures/reference/*.mp4
+.env
+frontend/dist/
+scratch/
+tasks/
