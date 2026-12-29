@@ -110,21 +110,13 @@ export interface MatchAnalyticsResult {
   };
 }
 
-export const PLAYER_DISTINCT_COLORS = ["#2563EB", "#F59E0B", "#EC4899", "#8B5CF6"] as const;
+export const PLAYER_DISTINCT_COLORS = ["#38BDF8", "#F97316", "#F43F5E", "#A78BFA"] as const;
 
 export function buildPlayerColorMap(players: PlayerInfo[]): Record<string, string> {
+  // Always assign the locked high-contrast broadcast palette by player slot so colors never drift across sessions or videos.
   const map: Record<string, string> = {};
-  const used = new Set<string>();
   players.forEach((p, idx) => {
-    const raw = (p.color || "").trim();
-    const upper = raw.toUpperCase();
-    const isDuplicate = !raw || used.has(upper);
-    let picked = isDuplicate ? PLAYER_DISTINCT_COLORS[idx % PLAYER_DISTINCT_COLORS.length] : raw;
-    if (used.has(picked.toUpperCase())) {
-      picked = PLAYER_DISTINCT_COLORS.find((c) => !used.has(c.toUpperCase())) || PLAYER_DISTINCT_COLORS[idx % 4];
-    }
-    used.add(picked.toUpperCase());
-    map[p.id] = picked;
+    map[p.id] = PLAYER_DISTINCT_COLORS[idx % PLAYER_DISTINCT_COLORS.length];
   });
   return map;
 }

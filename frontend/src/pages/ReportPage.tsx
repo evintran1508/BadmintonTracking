@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import logoShuttleWhite from "../assets/logo-shuttlecock-white.png";
 import { ArrowLeft, FileDown, Printer } from "lucide-react";
 import type { MatchDocument } from "../types/match";
 import {
@@ -125,7 +126,10 @@ export function ReportPage({
       <Card className="p-6 print-avoid-break bg-gradient-to-br from-red-50 via-white to-rose-50">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-semibold rounded-md bg-red-100 text-red-800 border border-red-200 mb-2">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md bg-red-100 text-red-800 border border-red-200 mb-2">
+              <span className="w-4 h-4 rounded bg-red-600 inline-flex items-center justify-center p-0.5">
+                <img src={logoShuttleWhite} alt="" className="w-full h-full object-contain" />
+              </span>
               SmashLog · Báo cáo trận đấu cầu lông
             </span>
             <h1 className="text-2xl font-bold text-slate-900">

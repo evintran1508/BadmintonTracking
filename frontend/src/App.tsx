@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { ArrowRightLeft, FolderClock, Plus } from "lucide-react";
+import logoShuttleWhite from "./assets/logo-shuttlecock-white.png";
 import { ShuttlecockIcon } from "./components/BadmintonIcons";
 import { ComparePage } from "./pages/ComparePage";
 import { HistoryPage } from "./pages/HistoryPage";
@@ -93,8 +94,8 @@ export function App() {
             }}
             className="order-1 flex items-center gap-2 text-left shrink-0"
           >
-            <div className="w-8 h-8 rounded-lg bg-red-600 text-white flex items-center justify-center shadow-xs">
-              <ShuttlecockIcon className="w-4 h-4" />
+            <div className="w-8 h-8 rounded-lg bg-red-600 text-white flex items-center justify-center shadow-xs p-1">
+              <img src={logoShuttleWhite} alt="SmashLog logo" className="w-full h-full object-contain" />
             </div>
             <div>
               <div className="text-sm font-extrabold tracking-tight text-slate-900 leading-none">SmashLog</div>
@@ -233,8 +234,8 @@ export function App() {
       <footer className="border-t border-slate-200 bg-white mt-auto">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
           <div className="flex items-center gap-2 font-semibold text-slate-700">
-            <span className="w-5 h-5 rounded bg-red-600 text-white inline-flex items-center justify-center">
-              <ShuttlecockIcon className="w-3 h-3" />
+            <span className="w-5 h-5 rounded bg-red-600 text-white inline-flex items-center justify-center p-0.5">
+              <img src={logoShuttleWhite} alt="" className="w-full h-full object-contain" />
             </span>
             SmashLog
           </div>
