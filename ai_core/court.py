@@ -392,10 +392,10 @@ def detect_court_corners_single_frame(frame: np.ndarray, mode: str = "doubles") 
 
             s_reps.sort(key=_xm_s)
             t_reps.sort(key=_ym_t)
-            for fl in t_reps[:3]:
+            for fl in t_reps[:4]:
                 lf = _line_abc(*fl[:4])
-                for nl in reversed(t_reps[-3:]):
-                    if _ym_t(nl) - _ym_t(fl) < vh * 0.12:
+                for nl in reversed(t_reps[-4:]):
+                    if _ym_t(nl) - _ym_t(fl) < vh * 0.07:
                         continue
                     ln_ = _line_abc(*nl[:4])
                     for ll in s_reps[:3]:
@@ -410,7 +410,17 @@ def detect_court_corners_single_frame(frame: np.ndarray, mode: str = "doubles") 
                             p6 = _intersect_abc(l_r, ln_)
                             if not (p1 and p2 and p5 and p6):
                                 continue
-                            for role in ((0.0, 13.4), (0.0, 8.68), (0.0, 12.64)):
+                            for role in (
+                                (0.0, 13.4),
+                                (0.0, 8.68),
+                                (0.0, 12.64),
+                                (0.76, 13.4),
+                                (0.76, 8.68),
+                                (0.76, 12.64),
+                                (4.72, 13.4),
+                                (4.72, 8.68),
+                                (4.72, 12.64),
+                            ):
                                 proj = _project_corners_from_role([p1, p2, p5, p6], role, w_m)
                                 if proj is not None:
                                     candidates.append(proj)
