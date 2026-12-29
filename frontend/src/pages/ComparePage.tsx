@@ -93,7 +93,7 @@ export function ComparePage({ initialIds = [] }: { initialIds?: string[] }) {
               onClick={() => toggleId(s.session_id)}
               className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition ${
                 active
-                  ? "bg-emerald-600 text-white border-emerald-600"
+                  ? "bg-red-600 text-white border-red-600"
                   : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
               }`}
             >
@@ -114,7 +114,7 @@ export function ComparePage({ initialIds = [] }: { initialIds?: string[] }) {
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
                   <th className="p-3 font-semibold">Buổi tập</th>
-                  <th className="p-3 font-semibold">Tỷ số</th>
+                  <th className="p-3 font-semibold">Tổng chạm cầu</th>
                   <th className="p-3 font-semibold">Tổng quãng đường</th>
                   <th className="p-3 font-semibold">Smash</th>
                   <th className="p-3 font-semibold">Smash cao nhất</th>
@@ -130,14 +130,14 @@ export function ComparePage({ initialIds = [] }: { initialIds?: string[] }) {
                       <div className="text-[11px] text-slate-500">{String(s.played_at || "").slice(0, 10)}</div>
                     </td>
                     <td className="p-3 font-num text-base font-bold">
-                      {s.score ? `${s.score.teamA} - ${s.score.teamB}` : "—"}
+                      {s.shots_count ?? 0} chạm
                     </td>
                     <td className="p-3 tabular-nums">
-                      {s.total_distance_m} m
+                      {s.total_distance_m !== null && s.total_distance_m !== undefined ? `${s.total_distance_m} m` : "—"}
                       {s.deltas?.total_distance_m != null ? (
                         <span
                           className={`ml-1.5 text-[11px] font-medium ${
-                            s.deltas.total_distance_m >= 0 ? "text-emerald-600" : "text-orange-600"
+                            s.deltas.total_distance_m >= 0 ? "text-red-600" : "text-orange-600"
                           }`}
                         >
                           ({s.deltas.total_distance_m >= 0 ? "+" : ""}
@@ -167,11 +167,11 @@ export function ComparePage({ initialIds = [] }: { initialIds?: string[] }) {
                   <BarChart data={chartData}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                     <XAxis dataKey="name" tick={{ fontSize: 11, fill: "#64748B" }} />
-                    <YAxis yAxisId="left" tick={{ fontSize: 11, fill: "#10B981" }} />
+                    <YAxis yAxisId="left" tick={{ fontSize: 11, fill: "#DC2626" }} />
                     <YAxis yAxisId="right" orientation="right" allowDecimals={false} tick={{ fontSize: 11, fill: "#F97316" }} />
                     <Tooltip />
                     <Legend wrapperStyle={{ fontSize: "12px" }} />
-                    <Bar yAxisId="left" dataKey="distance" name="Quãng đường (m)" fill="#10B981" radius={[6, 6, 0, 0]} isAnimationActive={false} />
+                    <Bar yAxisId="left" dataKey="distance" name="Quãng đường (m)" fill="#DC2626" radius={[6, 6, 0, 0]} isAnimationActive={false} />
                     <Bar yAxisId="right" dataKey="smashCount" name="Số lần Smash" fill="#F97316" radius={[6, 6, 0, 0]} isAnimationActive={false} />
                   </BarChart>
                 </ResponsiveContainer>

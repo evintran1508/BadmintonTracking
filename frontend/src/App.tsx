@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { Activity, ArrowRightLeft, History, Sparkles } from "lucide-react";
+import { ArrowRightLeft, FolderClock, Plus } from "lucide-react";
+import { ShuttlecockIcon } from "./components/BadmintonIcons";
 import { ComparePage } from "./pages/ComparePage";
 import { HistoryPage } from "./pages/HistoryPage";
 import { ReportPage } from "./pages/ReportPage";
@@ -39,6 +40,10 @@ export function App() {
   const [sessionId, setSessionId] = useState<string | null>(init.sessionId);
   const [tab, setTab] = useState<string | null>(init.tab);
   const [compareIds, setCompareIds] = useState<string[]>(init.compareIds);
+  const [workspaceStep, setWorkspaceStep] = useState<"upload" | "setup" | "summary">(
+    init.tab === "summary" ? "summary" : init.tab === "setup" ? "setup" : "upload"
+  );
+  const [newMatchNonce, setNewMatchNonce] = useState(0);
 
   useEffect(() => {
     const onPop = () => {
@@ -51,6 +56,15 @@ export function App() {
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
+
+  const handleStartNewMatch = () => {
+    setSessionId(null);
+    setTab(null);
+    setRoute("workspace");
+    setWorkspaceStep("upload");
+    setNewMatchNonce((n) => n + 1);
+    window.history.pushState({}, "", "/");
+  };
 
   if (route === "report") {
     return (
@@ -67,43 +81,55 @@ export function App() {
   }
 
   return (
-    <div className="min-h-screen bg-[#F7FAFC] text-slate-900 flex flex-col">
-      {/* Bright Top Navigation Bar */}
+    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col">
+      {/* SmashLog Header */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-40">
-        <div className="max-w-6xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={() => {
-              setRoute("workspace");
-              setTab(null);
-              window.history.pushState({}, "", "/");
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 min-h-14 py-2 md:py-0 flex flex-wrap md:flex-nowrap items-center justify-between gap-y-1.5 gap-x-2 sm:gap-x-4">
+          <a
+            href="/"
+            onClick={(e) => {
+              e.preventDefault();
+              handleStartNewMatch();
             }}
-            className="flex items-center gap-2 text-left"
+            className="order-1 flex items-center gap-2 text-left shrink-0"
           >
-            <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-2xs">
-              <Sparkles className="w-4 h-4" />
+            <div className="w-8 h-8 rounded-lg bg-red-600 text-white flex items-center justify-center shadow-xs">
+              <ShuttlecockIcon className="w-4 h-4" />
             </div>
             <div>
-              <div className="text-sm font-bold text-slate-900 leading-tight">CourtVision</div>
-              <div className="text-[11px] text-slate-500 hidden sm:block">Phân tích cầu lông từ video</div>
+              <div className="text-sm font-extrabold tracking-tight text-slate-900 leading-none">SmashLog</div>
+              <div className="text-[10px] font-medium text-slate-500 hidden sm:block mt-0.5">
+                Phân tích cầu lông
+              </div>
             </div>
-          </button>
+          </a>
 
-          <nav aria-label="Điều hướng chính" className="flex items-center gap-1 sm:gap-1.5">
+          <nav
+            aria-label="Điều hướng chính"
+            className="order-3 md:order-2 w-full md:w-auto border-t md:border-t-0 border-slate-100 pt-1.5 md:pt-0 flex items-center justify-between md:justify-center gap-1 sm:gap-1.5"
+          >
             <button
               id="nav-workspace"
               type="button"
               onClick={() => {
                 setRoute("workspace");
-                window.history.pushState({}, "", "/");
+                const targetTab = workspaceStep === "summary" ? "summary" : workspaceStep === "setup" ? "setup" : null;
+                setTab(targetTab);
+                const nextUrl = sessionId
+                  ? `/?session=${encodeURIComponent(sessionId)}${targetTab ? `&tab=${targetTab}` : ""}`
+                  : targetTab
+                    ? `/?tab=${targetTab}`
+                    : "/";
+                window.history.pushState({}, "", nextUrl);
               }}
-              className={`inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg whitespace-nowrap transition ${
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition ${
                 route === "workspace"
-                  ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                  : "text-slate-600 hover:bg-slate-100"
+                  ? "bg-red-50 text-red-700"
+                  : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
               }`}
             >
-              <Activity className="w-3.5 h-3.5 shrink-0" /> Phân tích
+              <ShuttlecockIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>Phân tích</span>
             </button>
             <button
               id="nav-history"
@@ -112,13 +138,14 @@ export function App() {
                 setRoute("history");
                 window.history.pushState({}, "", "/?view=history");
               }}
-              className={`inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg whitespace-nowrap transition ${
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition ${
                 route === "history"
-                  ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                  : "text-slate-600 hover:bg-slate-100"
+                  ? "bg-red-50 text-red-700"
+                  : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
               }`}
             >
-              <History className="w-3.5 h-3.5 shrink-0" /> Lịch sử
+              <FolderClock className="w-3.5 h-3.5 shrink-0" />
+              <span>Lịch sử</span>
             </button>
             <button
               id="nav-compare"
@@ -127,29 +154,56 @@ export function App() {
                 setRoute("compare");
                 window.history.pushState({}, "", "/?view=compare");
               }}
-              className={`inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg whitespace-nowrap transition ${
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition ${
                 route === "compare"
-                  ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                  : "text-slate-600 hover:bg-slate-100"
+                  ? "bg-red-50 text-red-700"
+                  : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
               }`}
             >
               <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" /> So sánh
             </button>
           </nav>
+
+          <div className="order-2 md:order-3 flex items-center gap-2 shrink-0">
+            <button
+              id="btn-new-match"
+              type="button"
+              onClick={handleStartNewMatch}
+              className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold bg-red-600 hover:bg-red-700 text-white rounded-lg shadow-2xs whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" /> Trận mới
+            </button>
+          </div>
         </div>
       </header>
 
-      <main className="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-6 py-4">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-5">
         {route === "workspace" ? (
           <WorkspacePage
             sessionId={sessionId}
             initialTab={tab}
+            newMatchNonce={newMatchNonce}
+            onStepChange={setWorkspaceStep}
+            onOpenHistory={() => {
+              setRoute("history");
+              window.history.pushState({}, "", "/?view=history");
+            }}
+            onOpenSession={(sid) => {
+              setSessionId(sid);
+              setTab("summary");
+              setRoute("workspace");
+              window.history.pushState({}, "", `/?session=${encodeURIComponent(sid)}&tab=summary`);
+            }}
             onOpenReport={(sid) => {
               setSessionId(sid);
               setRoute("report");
               window.history.pushState({}, "", `/?report=1&session=${encodeURIComponent(sid)}`);
             }}
-            onSessionSaved={(sid) => setSessionId(sid)}
+            onSessionSaved={(sid) => {
+              setSessionId(sid);
+              setTab("summary");
+              window.history.replaceState({}, "", `/?session=${encodeURIComponent(sid)}&tab=summary`);
+            }}
           />
         ) : route === "history" ? (
           <HistoryPage
@@ -169,17 +223,24 @@ export function App() {
               setRoute("report");
               window.history.pushState({}, "", `/?report=1&session=${encodeURIComponent(sid)}`);
             }}
-            onGoUpload={() => {
-              setSessionId(null);
-              setTab("setup");
-              setRoute("workspace");
-              window.history.pushState({}, "", "/?tab=setup");
-            }}
+            onGoUpload={handleStartNewMatch}
           />
         ) : (
           <ComparePage initialIds={compareIds} />
         )}
       </main>
+
+      <footer className="border-t border-slate-200 bg-white mt-auto">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+          <div className="flex items-center gap-2 font-semibold text-slate-700">
+            <span className="w-5 h-5 rounded bg-red-600 text-white inline-flex items-center justify-center">
+              <ShuttlecockIcon className="w-3 h-3" />
+            </span>
+            SmashLog
+          </div>
+          <div>Nền tảng phân tích kỹ thuật &amp; di chuyển cầu lông từ video</div>
+        </div>
+      </footer>
     </div>
   );
 }

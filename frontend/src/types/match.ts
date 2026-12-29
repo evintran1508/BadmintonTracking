@@ -21,10 +21,11 @@ export interface CalibPoint {
 
 export interface CourtMeta {
   mode: "singles" | "doubles";
+  calibrated?: boolean | null;
   dims_m: CourtDims;
   calib_points: CalibPoint[];
-  homography_img_to_court: number[];
-  reproj_error_m: number;
+  homography_img_to_court: number[] | null;
+  reproj_error_m: number | null;
 }
 
 export interface PlayerInfo {
@@ -53,8 +54,10 @@ export interface Shot {
   shot_type?: "Smash" | "Clear" | "Drop" | "Drive" | "Serve" | "Lift" | "Net" | null;
   speed_kmh: number | null;
   speed_confidence: number;
-  from_court_m: [number, number];
-  to_court_m: [number, number];
+  from_court_m: [number, number] | null;
+  to_court_m: [number, number] | null;
+  contact_px?: [number, number] | null;
+  landing_px?: [number, number] | null;
   is_attack?: boolean | null;
 }
 
@@ -63,17 +66,20 @@ export interface ShuttleFrame {
   y_px: number | null;
   visible: boolean;
   conf: number;
+  interpolated?: boolean | null;
 }
 
 export interface PlayerFrame {
   bbox_px: [number, number, number, number] | null;
   foot_px: [number, number] | null;
   foot_court_m: [number, number] | null;
-  speed_mps: number;
-  dist_cum_m: number;
+  speed_mps: number | null;
+  dist_cum_m: number | null;
   energy: number;
   conf: number;
   kcal_cum?: number | null;
+  foot_from_pose?: boolean | null;
+  pose_px?: Array<[number, number] | null> | null;
 }
 
 export interface FrameRecord {
@@ -81,6 +87,7 @@ export interface FrameRecord {
   t: number;
   shuttle: ShuttleFrame;
   players: Record<string, PlayerFrame>;
+  court_visible?: boolean | null;
 }
 
 export interface ZonesPct {
@@ -90,10 +97,10 @@ export interface ZonesPct {
 }
 
 export interface PlayerSummary {
-  total_distance_m: number;
-  avg_speed_mps: number;
-  max_speed_mps: number;
-  zones_pct: ZonesPct;
+  total_distance_m: number | null;
+  avg_speed_mps: number | null;
+  max_speed_mps: number | null;
+  zones_pct: ZonesPct | null;
   kcal_total?: number | null;
 }
 

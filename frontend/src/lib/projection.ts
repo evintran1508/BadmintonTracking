@@ -26,8 +26,29 @@ export function invert3x3(m: number[]): number[] {
   ];
 }
 
-export function courtToPx(hImgToCourt: number[], x_m: number, y_m: number): [number, number] {
+let _cachedHRef: number[] | null = null;
+let _cachedHKeys: [number, number, number] = [0, 0, 0];
+let _cachedHInv: number[] | null = null;
+
+function cachedInvert3x3(hImgToCourt: number[]): number[] {
+  if (
+    _cachedHRef === hImgToCourt &&
+    _cachedHInv !== null &&
+    hImgToCourt[0] === _cachedHKeys[0] &&
+    hImgToCourt[4] === _cachedHKeys[1] &&
+    hImgToCourt[8] === _cachedHKeys[2]
+  ) {
+    return _cachedHInv;
+  }
   const hInv = invert3x3(hImgToCourt);
+  _cachedHRef = hImgToCourt;
+  _cachedHKeys = [hImgToCourt[0], hImgToCourt[4], hImgToCourt[8]];
+  _cachedHInv = hInv;
+  return hInv;
+}
+
+export function courtToPx(hImgToCourt: number[], x_m: number, y_m: number): [number, number] {
+  const hInv = cachedInvert3x3(hImgToCourt);
   const w = hInv[6] * x_m + hInv[7] * y_m + hInv[8];
   const px = (hInv[0] * x_m + hInv[1] * y_m + hInv[2]) / w;
   const py = (hInv[3] * x_m + hInv[4] * y_m + hInv[5]) / w;
@@ -39,14 +60,20 @@ export function projectFootRingPx(
   cx_m: number,
   cy_m: number,
   radius_m = 0.45,
-  segments = 24
+  segments = 24,
+  phaseRad = 0
 ): Array<[number, number]> {
+  const hInv = cachedInvert3x3(hImgToCourt);
   const pts: Array<[number, number]> = [];
   for (let k = 0; k < segments; k++) {
-    const theta = (2 * Math.PI * k) / segments;
+    const theta = phaseRad + (2 * Math.PI * k) / segments;
     const x = cx_m + radius_m * Math.cos(theta);
     const y = cy_m + radius_m * Math.sin(theta);
-    pts.push(courtToPx(hImgToCourt, x, y));
+    const w = hInv[6] * x + hInv[7] * y + hInv[8];
+    pts.push([
+      (hInv[0] * x + hInv[1] * y + hInv[2]) / w,
+      (hInv[3] * x + hInv[4] * y + hInv[5]) / w,
+    ]);
   }
   return pts;
 }

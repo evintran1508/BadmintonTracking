@@ -19,7 +19,7 @@ if %ERRORLEVEL% equ 0 (
     echo [OK] Frontend Studio da chay tai http://127.0.0.1:3000
 ) else (
     echo [..] Dang khoi dong Frontend Studio tai http://127.0.0.1:3000 ...
-    start "Badminton Studio (Port 3000)" /B node frontend/server.mjs
+    start "Badminton Studio (Port 3000)" /B node --use-system-ca frontend/server.mjs
 )
 
 rem 3. Doi 1 giay va mo trinh duyet

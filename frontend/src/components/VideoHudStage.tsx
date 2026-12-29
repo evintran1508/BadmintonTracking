@@ -1,19 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Loader2,
+  Maximize,
+  Minimize,
   Pause,
   Play,
   RotateCcw,
   RotateCw,
-  RefreshCw,
   Rewind,
-  Undo2,
+  Settings,
   Upload,
   Volume2,
   VolumeX,
-  Gauge,
 } from "lucide-react";
 import type { CalibPoint, MatchDocument } from "../types/match";
+import { MAX_UPLOAD_MB, MAX_VIDEO_DURATION_MIN } from "../../workflow.mjs";
 import { PLAYER_DISTINCT_COLORS } from "../lib/matchAnalytics";
 import { renderHudFrame, renderOutOfRangeHud, type HudLayerState } from "../lib/hudRenderer";
 import { courtToPx, solveCourtCalibration } from "../lib/projection";
@@ -22,14 +22,20 @@ import type { AssignedPlayerDraft } from "./SetupPanel";
 
 const PLAYER_COLORS = PLAYER_DISTINCT_COLORS;
 const SPEEDS = [1.0, 0.5, 0.25];
+const YT_SPEED_OPTIONS = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5];
+
+function formatClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, "0")}`;
+}
 
 export function VideoHudStage({
   videoRef,
   matchData,
   isEmpty,
   isUploading,
-  uploadProgressPct,
-  uploadStatusText,
   videoSrc,
   videoMetaDim,
   videoFps = 30,
@@ -38,6 +44,8 @@ export function VideoHudStage({
   isCalibMode,
   calibPoints,
   assignedPlayers,
+  playerAnchorFrame,
+  onSeekToPlayerAnchor,
   mode,
   scoreState,
   onSetCalibPoints,
@@ -48,13 +56,12 @@ export function VideoHudStage({
   onSyncScoreAtFrame,
   onDropFile,
   onCurrentFrameChange,
+  onVideoDurationChange,
 }: {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   matchData: MatchDocument | null;
   isEmpty: boolean;
   isUploading: boolean;
-  uploadProgressPct: number | null;
-  uploadStatusText: string;
   videoSrc: string;
   videoMetaDim: { width: number; height: number };
   videoFps?: number;
@@ -63,6 +70,8 @@ export function VideoHudStage({
   isCalibMode: boolean;
   calibPoints: CalibPoint[];
   assignedPlayers: AssignedPlayerDraft[];
+  playerAnchorFrame: number | null;
+  onSeekToPlayerAnchor: () => void;
   mode: "doubles" | "singles";
   scoreState: ScoreState;
   onSetCalibPoints: (pts: CalibPoint[], gridDrawn: boolean, reprojErr: number) => void;
@@ -73,6 +82,7 @@ export function VideoHudStage({
   onSyncScoreAtFrame: (frameIdx: number) => void;
   onDropFile: (file: File) => void;
   onCurrentFrameChange?: (frameIdx: number) => void;
+  onVideoDurationChange?: (durationSec: number) => void;
 }) {
   const stageWrapRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -84,27 +94,51 @@ export function VideoHudStage({
     footRings: true,
     playerTags: true,
     lockOn: true,
+    poseSkeleton: false,
     moveTable: true,
     courtMap: true,
   });
+  const [hudPreset, setHudPreset] = useState<"ar" | "minimal" | "detail">("ar");
+  const userToggledSkeletonRef = useRef<boolean>(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [volumePct, setVolumePct] = useState(100);
   const [speedIdx, setSpeedIdx] = useState(0);
   const [speedLabel, setSpeedLabel] = useState("1.0x");
   const [frameIdxState, setFrameIdxState] = useState(0);
+  const showPlayerAnchors = playerAnchorFrame === null || frameIdxState === playerAnchorFrame;
   const [maxSliderIdx, setMaxSliderIdx] = useState(449);
   const [debugText, setDebugText] = useState("frame_idx: 0 (0.00s)");
   const [dragHover, setDragHover] = useState(false);
+  const [ytSettingsOpen, setYtSettingsOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [stageHovered, setStageHovered] = useState(false);
 
   const isScrubbingRef = useRef(false);
-  const draggingHandleRef = useRef<{ type: "calib" | "player"; idx: number } | null>(null);
+  const draggingHandleRef = useRef<{
+    type: "calib" | "player";
+    idx: number;
+    startPointerPx: [number, number];
+    startItemPx: [number, number];
+  } | null>(null);
   const pendingSeekRef = useRef<number | null>(null);
+  const loadedSrcRef = useRef<string>("");
+
+  // Track unused legacy score callbacks cleanly without breaking parent prop interface
+  void onAddPoint;
+  void onUndoPoint;
+  void onResetScore;
 
   useEffect(() => {
     pendingSeekRef.current = pendingSeekSec;
     const vid = videoRef.current;
-    if (vid && pendingSeekSec !== null && vid.readyState >= 1) {
+    if (
+      vid &&
+      pendingSeekSec !== null &&
+      vid.readyState >= 1 &&
+      loadedSrcRef.current === videoSrc &&
+      videoSrc !== ""
+    ) {
       const fps = matchData?.video?.fps || videoFps || 30;
       vid.currentTime = pendingSeekSec;
       const fIdx = Math.round(pendingSeekSec * fps);
@@ -114,7 +148,15 @@ export function VideoHudStage({
       pendingSeekRef.current = null;
       onPendingSeekApplied?.();
     }
-  }, [pendingSeekSec, videoRef, matchData?.video?.fps, videoFps, onPendingSeekApplied]);
+  }, [pendingSeekSec, videoSrc, videoRef, matchData?.video?.fps, videoFps, onPendingSeekApplied]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
 
   const getVideoCoordSpace = useCallback(() => {
     return {
@@ -198,7 +240,18 @@ export function VideoHudStage({
       setDebugText(`frame_idx: ${vidIdx} (${fr.t.toFixed(2)}s)`);
 
       onSyncScoreAtFrame(analysisIdx);
-      const stats = renderHudFrame(ctx, matchData, analysisIdx, layers, scoreState, hud.width, hud.height);
+      const stats = renderHudFrame(
+        ctx,
+        matchData,
+        analysisIdx,
+        layers,
+        scoreState,
+        hud.width,
+        hud.height,
+        false,
+        performance.now() * 0.001,
+        analysisIdx
+      );
       window.__lastHudRenderStats = stats;
     },
     [matchData, videoRef, layers, scoreState, onSyncScoreAtFrame, onCurrentFrameChange]
@@ -215,70 +268,7 @@ export function VideoHudStage({
     const u = Math.max(0.8, Math.min(calib.width / 410, calib.height / 760));
     ctx.clearRect(0, 0, calib.width, calib.height);
 
-    const wM = mode === "doubles" ? 6.1 : 5.18;
-    if (calibPoints.length >= 6) {
-      const { H, reprojErrorM } = solveCourtCalibration(calibPoints);
-      const lines: Array<[[number, number], [number, number]]> = [
-        [[0, 0], [wM, 0]],
-        [[wM, 0], [wM, 13.4]],
-        [[wM, 13.4], [0, 13.4]],
-        [[0, 13.4], [0, 0]],
-        [[0, 6.7], [wM, 6.7]],
-        [[0, 4.72], [wM, 4.72]],
-        [[0, 8.68], [wM, 8.68]],
-        [[wM / 2, 0], [wM / 2, 4.72]],
-        [[wM / 2, 8.68], [wM / 2, 13.4]],
-      ];
-
-      ctx.save();
-      const corners = [
-        [0, 0],
-        [wM, 0],
-        [wM, 13.4],
-        [0, 13.4],
-      ].map(([xm, ym]) => courtToPx(H, xm, ym));
-      ctx.beginPath();
-      corners.forEach(([px, py], i) => {
-        if (i === 0) ctx.moveTo(px * sx, py * sy);
-        else ctx.lineTo(px * sx, py * sy);
-      });
-      ctx.closePath();
-      ctx.fillStyle = reprojErrorM <= 0.25 ? "rgba(16, 185, 129, 0.14)" : "rgba(239, 68, 68, 0.18)";
-      ctx.fill();
-
-      for (const [[x1, y1], [x2, y2]] of lines) {
-        const [px1, py1] = courtToPx(H, x1, y1);
-        const [px2, py2] = courtToPx(H, x2, y2);
-        ctx.beginPath();
-        ctx.moveTo(px1 * sx, py1 * sy);
-        ctx.lineTo(px2 * sx, py2 * sy);
-        const isNet = y1 === 6.7 && y2 === 6.7;
-        ctx.strokeStyle = reprojErrorM > 0.25 ? "#EF4444" : isNet ? "#FACC15" : "#10B981";
-        ctx.lineWidth = (isNet ? 2.4 : 1.7) * u;
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-
-    const ptNames = ["P1 Xa-T", "P2 Xa-P", "P3 Lưới-T", "P4 Lưới-P", "P5 Gần-T", "P6 Gần-P"];
-    calibPoints.forEach((p, idx) => {
-      const cx = p.px[0] * sx;
-      const cy = p.px[1] * sy;
-      ctx.beginPath();
-      ctx.arc(cx, cy, 6.5 * u, 0, Math.PI * 2);
-      ctx.fillStyle = "#10B981";
-      ctx.fill();
-      ctx.strokeStyle = "#FFFFFF";
-      ctx.lineWidth = 2 * u;
-      ctx.stroke();
-
-      ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
-      ctx.fillRect(cx + 9 * u, cy - 10 * u, 60 * u, 17 * u);
-      ctx.fillStyle = "#FFFFFF";
-      ctx.font = `600 ${Math.round(9 * u)}px "Be Vietnam Pro", sans-serif`;
-      ctx.fillText(ptNames[idx] || `P${idx + 1}`, cx + 12 * u, cy + 2 * u);
-    });
-
+    if (!showPlayerAnchors) return;
     assignedPlayers.forEach((ap, idx) => {
       const cx = ap.px[0] * sx;
       const cy = ap.px[1] * sy;
@@ -296,7 +286,7 @@ export function VideoHudStage({
       ctx.font = `600 ${Math.round(9 * u)}px "Be Vietnam Pro", sans-serif`;
       ctx.fillText(`${ap.name} (${ap.team})`, cx - 29 * u, cy - 15 * u);
     });
-  }, [calibPoints, assignedPlayers, mode, getVideoCoordSpace]);
+  }, [assignedPlayers, getVideoCoordSpace, showPlayerAnchors]);
 
   useEffect(() => {
     fitStage();
@@ -324,9 +314,53 @@ export function VideoHudStage({
   }, [videoRef, matchData?.match_id]);
 
   useEffect(() => {
-    if (isCalibMode) drawCalib();
-    else drawHudAtFrame(window.__currentFrameIdx || 0);
-  }, [isCalibMode, drawCalib, drawHudAtFrame, matchData, layers, scoreState]);
+    if (isCalibMode) {
+      drawCalib();
+      return;
+    }
+    const sf = matchData?.video?.start_frame || 0;
+    const cur = window.__currentFrameIdx || 0;
+    drawHudAtFrame(cur < sf ? sf : cur);
+
+    if (!matchData?.frames?.length || isEmpty) return;
+    let neonRafId = 0;
+    let cancelled = false;
+    const animateNeon = () => {
+      if (cancelled) return;
+      const hud = hudCanvasRef.current;
+      const vid = videoRef.current;
+      const ctx = hud?.getContext("2d");
+      if (hud && ctx && matchData?.frames?.length) {
+        const startF = matchData.video?.start_frame || 0;
+        const fps = matchData.video?.fps || 30;
+        const continuousFrame =
+          vid && !vid.paused && Number.isFinite(vid.currentTime)
+            ? vid.currentTime * fps - startF
+            : Math.max(0, window.__currentFrameIdx || 0) - startF;
+        if (continuousFrame >= 0 && continuousFrame < matchData.frames.length) {
+          const analysisIdx = Math.max(0, Math.min(matchData.frames.length - 1, Math.round(continuousFrame)));
+          window.__lastHudRenderStats = renderHudFrame(
+            ctx,
+            matchData,
+            analysisIdx,
+            layers,
+            scoreState,
+            hud.width,
+            hud.height,
+            false,
+            performance.now() * 0.001,
+            continuousFrame
+          );
+        }
+      }
+      neonRafId = requestAnimationFrame(animateNeon);
+    };
+    neonRafId = requestAnimationFrame(animateNeon);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(neonRafId);
+    };
+  }, [isCalibMode, isEmpty, drawCalib, drawHudAtFrame, matchData, layers, scoreState]);
 
   // Frame-accurate sync loop
   useEffect(() => {
@@ -374,9 +408,11 @@ export function VideoHudStage({
       syncFromTime(vid.currentTime);
     };
     const onLoadedMeta = () => {
+      loadedSrcRef.current = videoSrc;
       const fps = matchData?.video?.fps || videoFps || 30;
-      if (vid.duration && Number.isFinite(vid.duration)) {
+      if (vid.duration && Number.isFinite(vid.duration) && vid.duration > 0) {
         setMaxSliderIdx(Math.max(1, Math.round(vid.duration * fps) - 1));
+        onVideoDurationChange?.(vid.duration);
       }
       if (pendingSeekRef.current !== null) {
         const target = pendingSeekRef.current;
@@ -409,7 +445,7 @@ export function VideoHudStage({
       vid.removeEventListener("play", onPlay);
       vid.removeEventListener("pause", onPause);
     };
-  }, [videoRef, matchData, isCalibMode, drawHudAtFrame, drawCalib, fitStage, onPendingSeekApplied]);
+  }, [videoRef, videoSrc, matchData, videoFps, isCalibMode, drawHudAtFrame, drawCalib, fitStage, onPendingSeekApplied, onVideoDurationChange]);
 
   // Expose deterministic test hooks
   useEffect(() => {
@@ -491,59 +527,76 @@ export function VideoHudStage({
   };
 
   const handleCalibPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (videoRef.current?.seeking) return;
     const [px, py] = eventToVideoPx(e);
     const { vw, vh } = getVideoCoordSpace();
-    const hitRadius = Math.max(vw, vh) * 0.032;
+    const hitRadius = Math.max(vw, vh) * 0.04;
 
-    for (let i = 0; i < calibPoints.length; i++) {
-      if (Math.hypot(px - calibPoints[i].px[0], py - calibPoints[i].px[1]) <= hitRadius) {
-        draggingHandleRef.current = { type: "calib", idx: i };
-        e.currentTarget.setPointerCapture(e.pointerId);
-        return;
-      }
+    videoRef.current?.pause();
+    if (!showPlayerAnchors && assignedPlayers.length > 0) {
+      onSeekToPlayerAnchor();
+      return;
     }
     for (let i = 0; i < assignedPlayers.length; i++) {
       if (Math.hypot(px - assignedPlayers[i].px[0], py - assignedPlayers[i].px[1]) <= hitRadius) {
-        draggingHandleRef.current = { type: "player", idx: i };
+        draggingHandleRef.current = {
+          type: "player",
+          idx: i,
+          startPointerPx: [px, py],
+          startItemPx: [assignedPlayers[i].px[0], assignedPlayers[i].px[1]],
+        };
         e.currentTarget.setPointerCapture(e.pointerId);
         return;
       }
     }
-    if (calibPoints.length < 6) {
-      window.__addCalibPointPx?.(px, py);
-    } else if (assignedPlayers.length < 4) {
+    if (assignedPlayers.length < (mode === "doubles" ? 4 : 2)) {
       const idx = assignedPlayers.length + 1;
       const team: "A" | "B" = py > vh * 0.54 ? "A" : "B";
-      const defaults = ["P1 (Gần)", "P2 (Gần)", "P3 (Xa)", "P4 (Xa)"];
-      window.__assignPlayerTap?.(px, py, defaults[idx - 1] || `VĐV ${idx}`, team);
+      const defaults = mode === "doubles" ? ["A1", "A2", "B1", "B2"] : ["A1", "B1"];
+      window.__assignPlayerTap?.(px, py, defaults[idx - 1] || `A${idx}`, team);
     }
   };
 
   const handleCalibPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const handle = draggingHandleRef.current;
-    if (!handle) return;
+    if (!handle || !showPlayerAnchors) return;
     const [px, py] = eventToVideoPx(e);
-    if (handle.type === "calib") {
-      const next = calibPoints.map((pt, i) => (i === handle.idx ? { ...pt, px: [px, py] as [number, number] } : pt));
-      if (next.length === 6 && [0, 1, 4, 5].includes(handle.idx)) {
-        const { H } = solveCourtCalibration(next);
-        const w = mode === "doubles" ? 6.1 : 5.18;
-        next[2] = { ...next[2], px: courtToPx(H, 0.0, 6.7) };
-        next[3] = { ...next[3], px: courtToPx(H, w, 6.7) };
+    const nextPx: [number, number] = [
+      handle.startItemPx[0] + (px - handle.startPointerPx[0]),
+      handle.startItemPx[1] + (py - handle.startPointerPx[1]),
+    ];
+    const nextP = assignedPlayers.map((p, i) => (i === handle.idx ? { ...p, px: nextPx } : p));
+    onSetAssignedPlayers(nextP);
+  };
+
+  const fpsNow = matchData?.video?.fps || videoFps || 30;
+  const currentSec = frameIdxState / fpsNow;
+  const totalSec =
+    videoRef.current?.duration && Number.isFinite(videoRef.current.duration)
+      ? videoRef.current.duration
+      : maxSliderIdx / fpsNow;
+  const progressPct = Math.max(0, Math.min(100, (Math.min(maxSliderIdx, frameIdxState) / Math.max(1, maxSliderIdx)) * 100));
+  const controlsVisible = !isEmpty && !isUploading && (!isPlaying || stageHovered || ytSettingsOpen || isCalibMode);
+
+  const toggleFullscreen = async () => {
+    const target = stageWrapRef.current;
+    if (!target) return;
+    try {
+      if (!document.fullscreenElement) {
+        await target.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
       }
-      const { reprojErrorM } = next.length >= 6 ? solveCourtCalibration(next) : { reprojErrorM: 999 };
-      onSetCalibPoints(next, next.length >= 6, reprojErrorM);
-    } else {
-      const nextP = assignedPlayers.map((p, i) => (i === handle.idx ? { ...p, px: [px, py] as [number, number] } : p));
-      onSetAssignedPlayers(nextP);
-    }
+    } catch {}
   };
 
   return (
-    <div className="flex flex-col gap-2.5">
+    <div className="flex flex-col gap-2">
       <div
         id="stage-wrap"
         ref={stageWrapRef}
+        onMouseEnter={() => setStageHovered(true)}
+        onMouseLeave={() => setStageHovered(false)}
         onDragOver={(e) => {
           e.preventDefault();
           setDragHover(true);
@@ -555,15 +608,19 @@ export function VideoHudStage({
           const f = e.dataTransfer?.files?.[0];
           if (f) onDropFile(f);
         }}
-        className={`w-full bg-slate-900 rounded-2xl border ${
-          dragHover ? "border-emerald-400 ring-2 ring-emerald-300" : "border-slate-200"
-        } flex items-center justify-center p-1 sm:p-2 relative overflow-hidden`}
+        className={`w-full rounded-2xl border ${
+          isEmpty || isUploading
+            ? "bg-white border-2 border-dashed min-h-[290px] sm:min-h-[320px] p-4 sm:p-6 shadow-2xs " +
+              (dragHover ? "border-red-500 ring-2 ring-red-200 bg-red-50/30" : "border-slate-300")
+            : "bg-slate-950 p-0 shadow-sm " +
+              (dragHover ? "border-red-500 ring-2 ring-red-300" : "border-slate-200")
+        } flex items-center justify-center relative overflow-hidden`}
       >
         <div
           id="stage"
           ref={stageRef}
           style={{ width: "390px", height: "420px" }}
-          className="relative bg-slate-950 rounded-xl overflow-hidden shadow-md"
+          className="relative bg-black rounded-xl overflow-hidden shadow-md group"
         >
           <video
             id="match-video"
@@ -571,7 +628,13 @@ export function VideoHudStage({
             src={videoSrc || undefined}
             playsInline
             preload="auto"
-            className="absolute inset-0 w-full h-full object-fill bg-slate-950"
+            onClick={() => {
+              if (!isCalibMode && !isEmpty && !isUploading) {
+                setYtSettingsOpen(false);
+                togglePlayPause();
+              }
+            }}
+            className="absolute inset-0 w-full h-full object-fill bg-black cursor-pointer"
           />
           <canvas
             id="hud-canvas"
@@ -606,248 +669,372 @@ export function VideoHudStage({
               e.target.value = "";
             }}
           />
+        </div>
 
-          <div
-            id="empty-stage-overlay"
-            style={{ display: isEmpty || isUploading ? "flex" : "none" }}
-            className="absolute inset-0 z-30 bg-gradient-to-br from-emerald-50 via-white to-sky-50 flex-col items-center justify-center gap-3 p-6 text-center"
+        <div
+          id="empty-stage-overlay"
+          style={{ display: isEmpty ? "flex" : "none" }}
+          className="absolute inset-0 z-50 bg-white flex-col items-center justify-center gap-3 p-5 sm:p-8 text-center"
+        >
+          <div className="w-12 h-12 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center border border-slate-200">
+            <Upload className="w-5 h-5" />
+          </div>
+
+          <div className="text-sm sm:text-base font-bold text-slate-900">
+            Kéo thả video vào đây hoặc{" "}
+            <label
+              htmlFor="video-file-input"
+              className="text-red-600 hover:text-red-700 underline decoration-red-400 cursor-pointer"
+            >
+              chọn từ thiết bị
+            </label>
+          </div>
+          <p className="text-xs text-slate-500 max-w-md leading-relaxed">
+            Hỗ trợ MP4, MOV hoặc WebM · Tối đa {MAX_VIDEO_DURATION_MIN} phút và {MAX_UPLOAD_MB} MB
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+            {["Góc quay sau sân", "Hình ảnh rõ nét", "Tự phân biệt Đơn hoặc Đôi"].map((tag) => (
+              <span
+                key={tag}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-50 border border-slate-200 text-[11px] font-medium text-slate-600"
+              >
+                <span className="text-emerald-600 font-bold">✓</span> {tag}
+              </span>
+            ))}
+          </div>
+          <label
+            htmlFor="video-file-input"
+            className="mt-1 inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-red-600 hover:bg-red-700 text-white rounded-xl cursor-pointer shadow-xs"
           >
-            <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center border border-emerald-200">
-              {isUploading ? <Loader2 className="w-6 h-6 animate-spin" /> : <Upload className="w-6 h-6" />}
+            <Upload className="w-3.5 h-3.5" /> Tải video từ máy
+          </label>
+        </div>
+
+        {/* YouTube-style Settings Popover (anchored above gear icon on #stage-wrap) */}
+        <div
+          id="yt-settings-popover"
+          className={`absolute bottom-14 right-2.5 z-40 w-[276px] sm:w-80 max-w-[calc(100%-1.25rem)] max-h-[82%] overflow-y-auto rounded-xl bg-neutral-900/95 backdrop-blur-md border border-white/15 shadow-2xl p-3 text-white transition-all duration-150 ${
+            ytSettingsOpen && !isEmpty && !isUploading
+              ? "opacity-100 translate-y-0 pointer-events-auto"
+              : "opacity-0 translate-y-2 pointer-events-none"
+          }`}
+        >
+          <div className="flex flex-col gap-3 text-xs">
+            <div>
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400 mb-1.5">
+                Tốc độ phát
+              </div>
+              <div className="grid grid-cols-6 gap-1">
+                {YT_SPEED_OPTIONS.map((spd) => {
+                  const active = speedLabel === `${spd}x`;
+                  return (
+                    <button
+                      key={spd}
+                      type="button"
+                      onClick={() => {
+                        const idxFound = SPEEDS.indexOf(spd);
+                        if (idxFound >= 0) setSpeedIdx(idxFound);
+                        setSpeedLabel(`${spd}x`);
+                        if (videoRef.current) videoRef.current.playbackRate = spd;
+                        if (!userToggledSkeletonRef.current) {
+                          setLayers((prev) => ({ ...prev, poseSkeleton: spd < 0.75 || hudPreset === "detail" }));
+                        }
+                      }}
+                      className={`py-1 rounded-md text-[11px] font-medium transition ${
+                        active
+                          ? "bg-red-600 text-white font-semibold"
+                          : "bg-white/10 hover:bg-white/20 text-neutral-200"
+                      }`}
+                    >
+                      {spd}x
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            {isUploading ? (
-              <div className="w-full max-w-xs flex flex-col items-center gap-2.5">
-                <h2 className="text-base font-bold text-slate-900">Đang tải lên và nhận diện sân</h2>
-                <div
-                  id="upload-progress-track"
-                  className="h-2.5 w-full bg-slate-200 rounded-full overflow-hidden"
-                >
-                  <div
-                    id="upload-progress-fill"
-                    className="h-full bg-emerald-600 transition-all duration-200"
-                    style={{ width: `${uploadProgressPct ?? 12}%` }}
-                  />
-                </div>
-                <p className="text-xs font-medium text-emerald-700">
-                  {uploadProgressPct ?? 0}% · {uploadStatusText}
-                </p>
+            <div className="border-t border-white/10 pt-2.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400 mb-1.5">
+                Chế độ hiển thị
               </div>
-            ) : (
-              <>
-                <h2 className="text-base font-bold text-slate-900">Tải video trận đấu hoặc buổi tập</h2>
-                <p className="text-xs text-slate-600 max-w-sm leading-relaxed">
-                  Chọn hoặc kéo thả file MP4/MOV. Hệ thống tự động tìm khung hình rõ sân và vị trí người chơi.
-                </p>
-                <label
-                  htmlFor="video-file-input"
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl cursor-pointer shadow-xs"
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    ["ar", "Game AR"],
+                    ["minimal", "Tối giản"],
+                    ["detail", "Chi tiết"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    data-preset={key}
+                    onClick={() => {
+                      setHudPreset(key);
+                      if (key === "ar") {
+                        userToggledSkeletonRef.current = false;
+                        setLayers({
+                          topBar: true,
+                          footRings: true,
+                          playerTags: true,
+                          lockOn: true,
+                          poseSkeleton: (videoRef.current?.playbackRate || 1) < 0.75,
+                          moveTable: true,
+                          courtMap: true,
+                        });
+                      } else if (key === "minimal") {
+                        userToggledSkeletonRef.current = true;
+                        setLayers({
+                          topBar: false,
+                          footRings: true,
+                          playerTags: true,
+                          lockOn: true,
+                          poseSkeleton: false,
+                          moveTable: false,
+                          courtMap: false,
+                        });
+                      } else {
+                        userToggledSkeletonRef.current = true;
+                        setLayers({
+                          topBar: true,
+                          footRings: true,
+                          playerTags: true,
+                          lockOn: true,
+                          poseSkeleton: true,
+                          moveTable: true,
+                          courtMap: true,
+                        });
+                      }
+                    }}
+                    className={`py-1 rounded-md text-[11px] font-medium transition ${
+                      hudPreset === key
+                        ? "bg-red-600 text-white font-semibold"
+                        : "bg-white/10 hover:bg-white/20 text-neutral-200"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="border-t border-white/10 pt-2.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400 mb-1.5">
+                Lớp hiển thị trên video
+              </div>
+              <div id="layer-toggles" className="grid grid-cols-2 gap-1.5 text-[11px]">
+                {(
+                  [
+                    ["topBar", "Thông số"],
+                    ["footRings", "Vòng chân"],
+                    ["playerTags", "Tên VĐV"],
+                    ["lockOn", "Đường cầu"],
+                    ["poseSkeleton", "Khung xương"],
+                    ["moveTable", "Di chuyển"],
+                    ["courtMap", "Sân 2D"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <label
+                    key={key}
+                    className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 cursor-pointer select-none"
+                  >
+                    <span className="text-neutral-200 truncate">{label}</span>
+                    <input
+                      type="checkbox"
+                      data-layer={key}
+                      checked={layers[key]}
+                      onChange={(e) => {
+                        if (key === "poseSkeleton") userToggledSkeletonRef.current = true;
+                        setLayers((prev) => ({ ...prev, [key]: e.target.checked }));
+                      }}
+                      className="accent-red-500 w-3.5 h-3.5 cursor-pointer"
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* YouTube-style Overlaid Bottom Control Bar (spans full #stage-wrap width) */}
+        <div
+          id="yt-controls-bar"
+          className={`absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/95 via-black/65 to-transparent pt-7 pb-2 px-3 text-white transition-opacity duration-200 ${
+            controlsVisible ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"
+          }`}
+        >
+          {/* Full-width Scrub Bar */}
+          <div className="relative flex items-center w-full mb-1.5">
+            <input
+              id="timeline-slider"
+              type="range"
+              min={0}
+              max={maxSliderIdx}
+              step={1}
+              value={Math.min(maxSliderIdx, frameIdxState)}
+              style={{
+                background: `linear-gradient(to right, #ef4444 0%, #ef4444 ${progressPct}%, rgba(255,255,255,0.3) ${progressPct}%, rgba(255,255,255,0.3) 100%)`,
+              }}
+              onPointerDown={() => {
+                isScrubbingRef.current = true;
+              }}
+              onPointerUp={() => {
+                isScrubbingRef.current = false;
+              }}
+              onInput={(e) => {
+                isScrubbingRef.current = true;
+                const f = Number((e.target as HTMLInputElement).value);
+                const fps = matchData?.video?.fps || videoFps || 30;
+                if (videoRef.current) {
+                  videoRef.current.pause();
+                  videoRef.current.currentTime = f / fps;
+                }
+                setFrameIdxState(f);
+                drawHudAtFrame(f);
+              }}
+              onChange={(e) => {
+                isScrubbingRef.current = false;
+                const f = Number(e.target.value);
+                const fps = matchData?.video?.fps || videoFps || 30;
+                if (videoRef.current) videoRef.current.currentTime = f / fps;
+                setFrameIdxState(f);
+                drawHudAtFrame(f);
+              }}
+              className="w-full h-1.5 rounded-full appearance-none cursor-pointer accent-red-600"
+            />
+          </div>
+
+          {/* Bottom Button Row */}
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+              <button
+                id="btn-play-pause"
+                type="button"
+                onClick={togglePlayPause}
+                aria-label="Phát hoặc tạm dừng"
+                className="inline-flex items-center justify-center p-1.5 rounded-lg hover:bg-white/15 text-white transition"
+              >
+                {isPlaying ? <Pause className="w-4 h-4 fill-white" /> : <Play className="w-4 h-4 fill-white" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => seekRelative(-3)}
+                title="Tua lùi 3 giây"
+                className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-1 rounded hover:bg-white/15 text-[11px] font-medium text-white/90"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> 3s
+              </button>
+              <button
+                type="button"
+                onClick={() => seekRelative(3)}
+                title="Tua tới 3 giây"
+                className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-1 rounded hover:bg-white/15 text-[11px] font-medium text-white/90"
+              >
+                3s <RotateCw className="w-3.5 h-3.5" />
+              </button>
+
+              <div className="flex items-center gap-1 group/vol">
+                <button
+                  id="btn-mute"
+                  type="button"
+                  onClick={() => window.__toggleMute?.()}
+                  aria-label="Bật tắt âm thanh"
+                  className="p-1.5 rounded-lg hover:bg-white/15 text-white transition"
                 >
-                  <Upload className="w-4 h-4" /> Chọn video từ máy
-                </label>
-              </>
-            )}
-          </div>
-
-          <div
-            id="calib-banner"
-            style={{ display: isCalibMode ? "block" : "none" }}
-            className="absolute top-3 left-1/2 -translate-x-1/2 bg-slate-900/90 text-white border border-emerald-400 px-3 py-1 rounded-lg text-[11px] font-medium z-20 whitespace-nowrap pointer-events-none"
-          >
-            Kéo 6 điểm (P1–P6) khớp 4 góc sân &amp; 2 cọc lưới
-          </div>
-        </div>
-      </div>
-
-      {/* Bright Control Bar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-2.5 flex flex-col gap-2 shadow-2xs">
-        <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap">
-          <button
-            id="btn-play-pause"
-            type="button"
-            onClick={togglePlayPause}
-            aria-label="Phát hoặc tạm dừng"
-            className="inline-flex items-center justify-center p-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white"
-          >
-            {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => seekRelative(-3)}
-            className="hidden sm:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 rounded-lg text-slate-700"
-          >
-            <RotateCcw className="w-3.5 h-3.5" /> 3s
-          </button>
-          <input
-            id="timeline-slider"
-            type="range"
-            min={0}
-            max={maxSliderIdx}
-            step={1}
-            value={Math.min(maxSliderIdx, frameIdxState)}
-            onPointerDown={() => {
-              isScrubbingRef.current = true;
-            }}
-            onPointerUp={() => {
-              isScrubbingRef.current = false;
-            }}
-            onInput={(e) => {
-              isScrubbingRef.current = true;
-              const f = Number((e.target as HTMLInputElement).value);
-              const fps = matchData?.video?.fps || videoFps || 30;
-              if (videoRef.current) {
-                videoRef.current.pause();
-                videoRef.current.currentTime = f / fps;
-              }
-              setFrameIdxState(f);
-              drawHudAtFrame(f);
-            }}
-            onChange={(e) => {
-              isScrubbingRef.current = false;
-              const f = Number(e.target.value);
-              const fps = matchData?.video?.fps || videoFps || 30;
-              if (videoRef.current) videoRef.current.currentTime = f / fps;
-              setFrameIdxState(f);
-              drawHudAtFrame(f);
-            }}
-            className="flex-1 min-w-[80px] accent-emerald-600 cursor-pointer"
-          />
-          <button
-            type="button"
-            onClick={() => seekRelative(3)}
-            className="hidden sm:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 rounded-lg text-slate-700"
-          >
-            3s <RotateCw className="w-3.5 h-3.5" />
-          </button>
-          <button
-            id="btn-mute"
-            type="button"
-            onClick={() => window.__toggleMute?.()}
-            aria-label="Bật tắt âm thanh"
-            className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700"
-          >
-            {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-          </button>
-          <input
-            id="volume-slider"
-            type="range"
-            min={0}
-            max={100}
-            value={volumePct}
-            onChange={(e) => {
-              const v = Number(e.target.value);
-              setVolumePct(v);
-              if (videoRef.current) {
-                videoRef.current.volume = v / 100;
-                videoRef.current.muted = v === 0;
-              }
-              setIsMuted(v === 0);
-            }}
-            className="hidden sm:block w-14 accent-slate-700"
-          />
-          <button
-            id="btn-speed"
-            type="button"
-            onClick={() => {
-              const next = (speedIdx + 1) % SPEEDS.length;
-              setSpeedIdx(next);
-              setSpeedLabel(`${SPEEDS[next]}x`);
-              if (videoRef.current) videoRef.current.playbackRate = SPEEDS[next];
-            }}
-            className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 rounded-lg text-slate-700"
-          >
-            <Gauge className="w-3.5 h-3.5" /> {speedLabel}
-          </button>
-          <button
-            id="btn-replay"
-            type="button"
-            onClick={() => {
-              const vid = videoRef.current;
-              if (!vid || !matchData) return;
-              vid.currentTime = Math.max(0, (vid.currentTime || 0) - 2.5);
-              vid.playbackRate = 0.35;
-              setSpeedLabel("0.35x");
-              vid.play().catch(() => {});
-            }}
-            className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 rounded-lg text-slate-700"
-            title="Quay chậm 0.35x"
-          >
-            <Rewind className="w-3.5 h-3.5" />
-          </button>
-          <span id="debug-frame" className="font-num text-xs text-slate-500 min-w-[100px] text-right">
-            {debugText}
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
-          {/* Score Capsule */}
-          <div className="inline-flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1">
-            <button
-              id="btn-score-a"
-              type="button"
-              onClick={() =>
-                onAddPoint("A", window.__currentFrameIdx || 0, videoRef.current?.currentTime || 0)
-              }
-              className="px-2 py-0.5 text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200 rounded hover:bg-blue-100"
-            >
-              +A
-            </button>
-            <span id="score-display" className="font-num text-base font-bold text-slate-900 px-2">
-              {scoreState.teamA} - {scoreState.teamB}
-            </span>
-            <button
-              id="btn-score-b"
-              type="button"
-              onClick={() =>
-                onAddPoint("B", window.__currentFrameIdx || 0, videoRef.current?.currentTime || 0)
-              }
-              className="px-2 py-0.5 text-[11px] font-semibold bg-pink-50 text-pink-700 border border-pink-200 rounded hover:bg-pink-100"
-            >
-              +B
-            </button>
-            <button
-              id="btn-score-undo"
-              type="button"
-              onClick={onUndoPoint}
-              aria-label="Hoàn tác điểm"
-              className="p-1 text-slate-600 hover:text-slate-900"
-            >
-              <Undo2 className="w-3.5 h-3.5" />
-            </button>
-            <button
-              id="btn-score-reset"
-              type="button"
-              onClick={onResetScore}
-              aria-label="Đặt lại điểm"
-              className="p-1 text-slate-600 hover:text-slate-900"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {/* Layer toggles */}
-          <div id="layer-toggles" className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
-            {(
-              [
-                ["topBar", "Tỉ số"],
-                ["footRings", "Vòng chân"],
-                ["playerTags", "Thẻ tên"],
-                ["lockOn", "Đường cầu"],
-                ["moveTable", "Tốc độ"],
-                ["courtMap", "Sân 2D"],
-              ] as const
-            ).map(([key, label]) => (
-              <label key={key} className="inline-flex items-center gap-1 cursor-pointer select-none">
+                  {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                </button>
                 <input
-                  type="checkbox"
-                  data-layer={key}
-                  checked={layers[key]}
-                  onChange={(e) => setLayers((prev) => ({ ...prev, [key]: e.target.checked }))}
-                  className="accent-emerald-600"
+                  id="volume-slider"
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={volumePct}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setVolumePct(v);
+                    if (videoRef.current) {
+                      videoRef.current.volume = v / 100;
+                      videoRef.current.muted = v === 0;
+                    }
+                    setIsMuted(v === 0);
+                  }}
+                  className="hidden sm:block w-14 h-1 accent-white cursor-pointer"
                 />
-                {label}
-              </label>
-            ))}
+              </div>
+
+              <div className="flex items-center gap-1.5 text-[11px] font-mono text-white/90 truncate">
+                <span>
+                  {formatClock(currentSec)} / {formatClock(totalSec)}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+              <button
+                id="btn-replay"
+                type="button"
+                onClick={() => {
+                  const vid = videoRef.current;
+                  if (!vid || !matchData) return;
+                  vid.currentTime = Math.max(0, (vid.currentTime || 0) - 2.5);
+                  vid.playbackRate = 0.35;
+                  setSpeedLabel("0.35x");
+                  if (!userToggledSkeletonRef.current) {
+                    setLayers((prev) => ({ ...prev, poseSkeleton: true }));
+                  }
+                  vid.play().catch(() => {});
+                }}
+                className="p-1.5 rounded-lg hover:bg-white/15 text-white/90 hover:text-white"
+                title="Quay chậm 0.35x"
+              >
+                <Rewind className="w-4 h-4" />
+              </button>
+
+              <button
+                id="btn-speed"
+                type="button"
+                onClick={() => {
+                  const next = (speedIdx + 1) % SPEEDS.length;
+                  const nextSpd = SPEEDS[next];
+                  setSpeedIdx(next);
+                  setSpeedLabel(`${nextSpd}x`);
+                  if (videoRef.current) videoRef.current.playbackRate = nextSpd;
+                  if (!userToggledSkeletonRef.current) {
+                    setLayers((prev) => ({ ...prev, poseSkeleton: nextSpd < 0.75 || hudPreset === "detail" }));
+                  }
+                }}
+                className="px-1.5 py-1 rounded hover:bg-white/15 text-[11px] font-semibold text-white/90 font-mono"
+                title="Đổi tốc độ nhanh"
+              >
+                {speedLabel}
+              </button>
+
+              <button
+                id="btn-yt-settings"
+                type="button"
+                onClick={() => setYtSettingsOpen((v) => !v)}
+                aria-label="Cài đặt video"
+                aria-expanded={ytSettingsOpen}
+                title="Cài đặt phát & hiển thị"
+                className={`p-1.5 rounded-lg hover:bg-white/15 text-white transition-transform duration-200 ${
+                  ytSettingsOpen ? "bg-white/20 rotate-45" : ""
+                }`}
+              >
+                <Settings className="w-4 h-4" />
+              </button>
+
+              <button
+                id="btn-fullscreen"
+                type="button"
+                onClick={toggleFullscreen}
+                aria-label="Toàn màn hình"
+                title="Toàn màn hình"
+                className="p-1.5 rounded-lg hover:bg-white/15 text-white"
+              >
+                {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
         </div>
       </div>
