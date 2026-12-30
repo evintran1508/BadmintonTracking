@@ -585,7 +585,17 @@ function formatJobResponse(job, includeMatch = false) {
     error: job.error || null,
     session_id: job.session_id || null,
     queue_position: job.status === "QUEUED" ? getQueuePosition(job.job_id) : 0,
+    draft_id: job.draft_id || null,
+    title: job.session_title || null,
+    mode: job.calibData?.mode || null,
+    initial_players: Array.isArray(job.calibData?.initial_players) ? job.calibData.initial_players : [],
+    anchor_frame_idx: Number.isInteger(job.calibData?.anchor_frame_idx) ? job.calibData.anchor_frame_idx : null,
   };
+  if (job.target_vid && fs.existsSync(job.target_vid)) {
+    const vp = playbackLocation(job.target_vid, job.draft_id);
+    payload.videoUrl = vp.videoUrl;
+    payload.video_version = vp.video_version;
+  }
   if (includeMatch && job.status === "COMPLETED" && job.matchOutPath && fs.existsSync(job.matchOutPath)) {
     payload.match = JSON.parse(fs.readFileSync(job.matchOutPath, "utf-8"));
   }

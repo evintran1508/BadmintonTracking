@@ -234,7 +234,11 @@ def _load_seq_bundle(seq_path: pathlib.Path) -> Dict[str, Any]:
     in_dim = int(ckpt.get("in_dim", len(FEATURE_NAMES)))
     hidden_dim = int(ckpt.get("hidden_dim", 96))
     classes = list(ckpt["classes"])
-    seq_model = build_shot_seq_net(in_dim=in_dim, hidden_dim=hidden_dim, num_classes=len(classes))
+    arch = str(ckpt.get("arch", "bigru"))
+    if arch == "v3_bigru_attn":
+        seq_model = build_v3_shot_seq_net(in_dim=in_dim, hidden_dim=hidden_dim, num_classes=len(classes))
+    else:
+        seq_model = build_shot_seq_net(in_dim=in_dim, hidden_dim=hidden_dim, num_classes=len(classes))
     seq_model.load_state_dict(ckpt["state_dict"], strict=True)
     seq_model.eval()
     return {
@@ -243,6 +247,7 @@ def _load_seq_bundle(seq_path: pathlib.Path) -> Dict[str, Any]:
         "feature_names": list(ckpt.get("feature_names", FEATURE_NAMES)),
         "in_dim": in_dim,
         "ensemble_seq_weight": float(ckpt.get("ensemble_seq_weight", 0.65)),
+        "seq_temperature": float(ckpt.get("temperature", 1.0)),
         "model_name": str(ckpt.get("model_name", "ShotSeqNet")),
     }
 
@@ -335,7 +340,8 @@ def _compute_probs(bundle: Dict[str, Any], seq_features: np.ndarray) -> np.ndarr
 
         with torch.inference_mode():
             t_in = torch.from_numpy(X).unsqueeze(0)
-            logits = seq_model(t_in)[0]
+            temp = max(0.1, float(bundle.get("seq_temperature", 1.0)))
+            logits = seq_model(t_in)[0] / temp
             p_seq = torch.softmax(logits, dim=-1).cpu().numpy().astype(np.float64)
 
     tab_model = bundle.get("model")
@@ -615,6 +621,262 @@ def load_multiview_shot_classifier(model_path: Optional[pathlib.Path] = None) ->
             bundle["seq_model"] = seq_bundle["seq_model"]
             bundle["ensemble_seq_weight"] = seq_bundle["ensemble_seq_weight"]
             bundle["model_name"] = f"MultiViewShotSeqNet+{bundle.get('model_name', 'HGB_v2')}"
+
+    _MODEL_CACHE[cache_key] = bundle
+    return bundle
+
+
+# =====================================================================
+# Version 3 unified fused shot classifier (50D = 28D multiview + has_court_m + 21D court_m)
+# =====================================================================
+
+_V3_COURT_M_KEYS: Tuple[str, ...] = (
+    "from_net_m",
+    "to_net_m",
+    "from_center_m",
+    "to_center_m",
+    "dx_abs_m",
+    "dy_abs_m",
+    "dist_m",
+    "avg_speed_mps",
+    "net_delta_m",
+    "aspect_dx_dy",
+    "is_cross_court",
+    "has_opp_pos",
+    "hitter_net_m",
+    "hitter_reach_m",
+    "opp_net_m",
+    "opp_to_landing_m",
+    "opp_depth_minus_to_m",
+    "prev_from_net_m",
+    "prev_avg_speed_mps",
+    "from_to_net_ratio",
+    "speed_vs_prev_ratio",
+)
+
+V3_SHOT_FEATURE_NAMES: Tuple[str, ...] = MULTIVIEW_FEATURE_NAMES + ("has_court_m",) + _V3_COURT_M_KEYS
+DEFAULT_V3_HGB_FILENAME = "shot_v3_hgb.joblib"
+DEFAULT_V3_SEQ_FILENAME = "shot_v3_seq.pt"
+
+
+def default_v3_shot_model_path(weights_dir: Optional[pathlib.Path] = None) -> pathlib.Path:
+    root = pathlib.Path(__file__).resolve().parent.parent
+    wdir = pathlib.Path(weights_dir) if weights_dir else (root / "weights")
+    return wdir / DEFAULT_V3_HGB_FILENAME
+
+
+def default_v3_shot_seq_model_path(weights_dir: Optional[pathlib.Path] = None) -> pathlib.Path:
+    root = pathlib.Path(__file__).resolve().parent.parent
+    wdir = pathlib.Path(weights_dir) if weights_dir else (root / "weights")
+    return wdir / DEFAULT_V3_SEQ_FILENAME
+
+
+def extract_v3_shot_features(
+    *,
+    start_px: Tuple[float, float],
+    end_px: Tuple[float, float],
+    flight_sec: float,
+    is_overhead: bool,
+    hitter_foot_px: Optional[Tuple[float, float]],
+    hitter_bh: float,
+    opp_foot_px: Optional[Tuple[float, float]],
+    opp_bh: float,
+    next_hitter_foot_px: Optional[Tuple[float, float]],
+    play_axis: Any,
+    launch_speed_px_30: float,
+    end_speed_px_30: float,
+    launch_dy_px_30: float,
+    chord_rise_px: float,
+    apex_t_frac: float,
+    fps: float = 30.0,
+    is_first_in_rally: bool = False,
+    shot_index_in_rally: int = 1,
+    prev_is_overhead: Optional[bool] = None,
+    prev_flight_sec: Optional[float] = None,
+    prev_peak_rise_bh: Optional[float] = None,
+    from_m: Optional[Tuple[float, float]] = None,
+    to_m: Optional[Tuple[float, float]] = None,
+    hitter_m: Optional[Tuple[float, float]] = None,
+    opp_m: Optional[Tuple[float, float]] = None,
+    prev_from_m: Optional[Tuple[float, float]] = None,
+    prev_to_m: Optional[Tuple[float, float]] = None,
+    court_width_m: float = 6.1,
+    court_length_m: float = 13.4,
+) -> np.ndarray:
+    """Build 50D fused multi-view + optional court-meter feature vector (zero-masked when court is absent)."""
+    mv_vec = extract_multiview_shot_features(
+        start_px=start_px,
+        end_px=end_px,
+        flight_sec=flight_sec,
+        is_overhead=is_overhead,
+        hitter_foot_px=hitter_foot_px,
+        hitter_bh=hitter_bh,
+        opp_foot_px=opp_foot_px,
+        opp_bh=opp_bh,
+        next_hitter_foot_px=next_hitter_foot_px,
+        play_axis=play_axis,
+        launch_speed_px_30=launch_speed_px_30,
+        end_speed_px_30=end_speed_px_30,
+        launch_dy_px_30=launch_dy_px_30,
+        chord_rise_px=chord_rise_px,
+        apex_t_frac=apex_t_frac,
+        fps=fps,
+        is_first_in_rally=is_first_in_rally,
+        shot_index_in_rally=shot_index_in_rally,
+        prev_is_overhead=prev_is_overhead,
+        prev_flight_sec=prev_flight_sec,
+        prev_peak_rise_bh=prev_peak_rise_bh,
+    )
+    if from_m is None or to_m is None:
+        return np.concatenate([mv_vec, np.zeros(1 + len(_V3_COURT_M_KEYS), dtype=np.float32)], axis=0)
+
+    c_vec = extract_shot_features(
+        from_m=from_m,
+        to_m=to_m,
+        flight_sec=flight_sec,
+        is_overhead=is_overhead,
+        court_width_m=court_width_m,
+        court_length_m=court_length_m,
+        prev_from_m=prev_from_m,
+        prev_to_m=prev_to_m,
+        prev_flight_sec=prev_flight_sec,
+        prev_is_overhead=prev_is_overhead,
+        is_first_in_rally=is_first_in_rally,
+        shot_index_in_rally=shot_index_in_rally,
+        hitter_m=hitter_m,
+        opp_m=opp_m,
+    )
+    # Indices in 26D FEATURE_NAMES matching _V3_COURT_M_KEYS[:19]
+    idx_pick = (3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 25)
+    c_sel = c_vec[list(idx_pick)]
+    from_net_m = float(c_vec[3])
+    to_net_m = float(c_vec[4])
+    avg_spd = float(c_vec[11])
+    prev_spd = float(c_vec[25])
+    extra = np.array(
+        [
+            from_net_m / max(0.35, to_net_m),
+            (avg_spd / max(0.5, prev_spd)) if prev_spd > 0.1 else 1.0,
+        ],
+        dtype=np.float32,
+    )
+    has_flag = np.array([1.0], dtype=np.float32)
+    return np.concatenate([mv_vec, has_flag, c_sel, extra], axis=0).astype(np.float32)
+
+
+def build_v3_shot_seq_net(
+    in_dim: int = len(V3_SHOT_FEATURE_NAMES),
+    hidden_dim: int = 128,
+    num_classes: int = len(SHOT_CLASSES),
+    dropout: float = 0.25,
+) -> Any:
+    """Build ShotSeqNetV3: LayerNorm -> Linear -> 2-layer BiGRU -> Residual Self-Attention -> MLP head."""
+    from ai_core.players import _ensure_torch_numpy_bridge
+
+    _ensure_torch_numpy_bridge()
+    import torch
+    import torch.nn as nn
+
+    class ShotSeqNetV3(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.in_dim = in_dim
+            self.hidden_dim = hidden_dim
+            self.num_classes = num_classes
+            self.register_buffer("feat_mean", torch.zeros(in_dim, dtype=torch.float32))
+            self.register_buffer("feat_std", torch.ones(in_dim, dtype=torch.float32))
+            self.input_norm = nn.LayerNorm(in_dim)
+            self.step_enc = nn.Sequential(
+                nn.Linear(in_dim, hidden_dim),
+                nn.LayerNorm(hidden_dim),
+                nn.GELU(),
+                nn.Dropout(dropout),
+                nn.Linear(hidden_dim, hidden_dim),
+                nn.LayerNorm(hidden_dim),
+                nn.GELU(),
+            )
+            self.gru = nn.GRU(
+                hidden_dim,
+                hidden_dim,
+                num_layers=2,
+                batch_first=True,
+                bidirectional=True,
+                dropout=dropout,
+            )
+            bi_dim = hidden_dim * 2
+            self.attn = nn.MultiheadAttention(bi_dim, num_heads=4, dropout=0.15, batch_first=True)
+            self.attn_norm = nn.LayerNorm(bi_dim)
+            fused_dim = hidden_dim * 3
+            self.head = nn.Sequential(
+                nn.LayerNorm(fused_dim),
+                nn.Linear(fused_dim, 160),
+                nn.GELU(),
+                nn.Dropout(dropout),
+                nn.Linear(160, num_classes),
+            )
+
+        def forward(self, x: torch.Tensor, lengths: Optional[torch.Tensor] = None) -> torch.Tensor:
+            x_norm = self.input_norm((x - self.feat_mean) / torch.clamp(self.feat_std, min=1e-4))
+            h_step = self.step_enc(x_norm)
+            pad_mask: Optional[torch.Tensor] = None
+            if lengths is not None:
+                max_t = x.size(1)
+                idx = torch.arange(max_t, device=x.device).unsqueeze(0)
+                pad_mask = idx >= lengths.to(x.device).unsqueeze(1)
+                packed = nn.utils.rnn.pack_padded_sequence(
+                    h_step, lengths.cpu(), batch_first=True, enforce_sorted=False
+                )
+                packed_out, _ = self.gru(packed)
+                h_gru, _ = nn.utils.rnn.pad_packed_sequence(
+                    packed_out, batch_first=True, total_length=max_t
+                )
+            else:
+                h_gru, _ = self.gru(h_step)
+            h_attn, _ = self.attn(h_gru, h_gru, h_gru, key_padding_mask=pad_mask, need_weights=False)
+            h_ctx = self.attn_norm(h_gru + h_attn)
+            return self.head(torch.cat([h_step, h_ctx], dim=-1))
+
+    return ShotSeqNetV3()
+
+
+def load_v3_shot_classifier(model_path: Optional[pathlib.Path] = None) -> Optional[Dict[str, Any]]:
+    """Load Version 3 unified fused shot classifier (ShotSeqNetV3 + V3 HGB ensemble)."""
+    path = pathlib.Path(model_path) if model_path else default_v3_shot_model_path()
+    seq_path = path if path.suffix == ".pt" else (path.parent / DEFAULT_V3_SEQ_FILENAME)
+    tab_path = None if path.suffix == ".pt" else path
+
+    has_tab = tab_path is not None and tab_path.exists()
+    has_seq = seq_path.exists()
+    if not has_tab and not has_seq:
+        return None
+
+    tab_mtime = tab_path.stat().st_mtime_ns if has_tab and tab_path is not None else 0
+    seq_mtime = seq_path.stat().st_mtime_ns if has_seq else 0
+    cache_key = f"v3:{tab_path.resolve() if tab_path else ''}:{tab_mtime}|{seq_path.resolve()}:{seq_mtime}"
+    if cache_key in _MODEL_CACHE:
+        return _MODEL_CACHE[cache_key]
+
+    bundle: Dict[str, Any] = {}
+    if has_tab and tab_path is not None:
+        import joblib
+
+        try:
+            loaded_tab = joblib.load(str(tab_path))
+        except Exception as exc:
+            raise ValueError(f"Tệp mô hình cú đánh V3 không hợp lệ: {tab_path} ({exc})") from exc
+        if not isinstance(loaded_tab, dict) or "model" not in loaded_tab or "classes" not in loaded_tab:
+            raise ValueError(f"Tệp mô hình cú đánh V3 không hợp lệ: {tab_path}")
+        bundle.update(loaded_tab)
+
+    if has_seq:
+        seq_bundle = _load_seq_bundle(seq_path)
+        if not bundle:
+            bundle = seq_bundle
+        elif list(bundle["classes"]) == list(seq_bundle["classes"]):
+            bundle["seq_model"] = seq_bundle["seq_model"]
+            bundle["ensemble_seq_weight"] = seq_bundle["ensemble_seq_weight"]
+            bundle["seq_temperature"] = seq_bundle["seq_temperature"]
+            bundle["model_name"] = f"ShotSeqNetV3+{bundle.get('model_name', 'HGB_v3')}"
 
     _MODEL_CACHE[cache_key] = bundle
     return bundle

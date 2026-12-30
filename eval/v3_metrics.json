@@ -1,0 +1,231 @@
+{
+  "created_at": "2026-12-30T06:03:58.946051+00:00",
+  "data_type": "dữ liệu bảng tọa độ thật ShuttleSet (chiếu 3D pinhole 4 góc máy)",
+  "split_matches": {
+    "train": 30,
+    "val": 7,
+    "test": 7
+  },
+  "elapsed_sec": 1579.6,
+  "shot_v3": {
+    "in_dim": 50,
+    "best_epoch": 4,
+    "temperature": 0.9,
+    "ensemble_seq_weight": 0.65,
+    "hgb_weights_kb": 11061.8,
+    "seq_weights_kb": 3316.0,
+    "with_court_m": {
+      "overall_ensemble": {
+        "n": 16488,
+        "accuracy": 0.9081,
+        "macro_f1": 0.9021,
+        "per_class_f1": {
+          "Clear": 0.9574,
+          "Drive": 0.7251,
+          "Drop": 0.8967,
+          "Lift": 0.8571,
+          "Net": 0.9776,
+          "Serve": 1.0,
+          "Smash": 0.9006
+        }
+      },
+      "overall_seq": {
+        "n": 16488,
+        "accuracy": 0.9049,
+        "macro_f1": 0.8989,
+        "per_class_f1": {
+          "Clear": 0.9562,
+          "Drive": 0.7184,
+          "Drop": 0.8923,
+          "Lift": 0.8512,
+          "Net": 0.9766,
+          "Serve": 0.9992,
+          "Smash": 0.8984
+        }
+      },
+      "overall_hgb": {
+        "n": 16488,
+        "accuracy": 0.9013,
+        "macro_f1": 0.8949,
+        "per_class_f1": {
+          "Clear": 0.9538,
+          "Drive": 0.7076,
+          "Drop": 0.8909,
+          "Lift": 0.8421,
+          "Net": 0.9763,
+          "Serve": 1.0,
+          "Smash": 0.8937
+        }
+      },
+      "by_family": {
+        "rear_broadcast": {
+          "n": 4122,
+          "accuracy": 0.9064,
+          "macro_f1": 0.9005,
+          "per_class_f1": {
+            "Clear": 0.959,
+            "Drive": 0.7214,
+            "Drop": 0.8957,
+            "Lift": 0.8528,
+            "Net": 0.9775,
+            "Serve": 1.0,
+            "Smash": 0.8972
+          }
+        },
+        "rear_low_club": {
+          "n": 4122,
+          "accuracy": 0.9071,
+          "macro_f1": 0.9019,
+          "per_class_f1": {
+            "Clear": 0.9589,
+            "Drive": 0.7232,
+            "Drop": 0.9028,
+            "Lift": 0.8481,
+            "Net": 0.9785,
+            "Serve": 1.0,
+            "Smash": 0.9017
+          }
+        },
+        "oblique_corner": {
+          "n": 4122,
+          "accuracy": 0.91,
+          "macro_f1": 0.9039,
+          "per_class_f1": {
+            "Clear": 0.9558,
+            "Drive": 0.7324,
+            "Drop": 0.8955,
+            "Lift": 0.8634,
+            "Net": 0.9771,
+            "Serve": 1.0,
+            "Smash": 0.9032
+          }
+        },
+        "side_net": {
+          "n": 4122,
+          "accuracy": 0.909,
+          "macro_f1": 0.9019,
+          "per_class_f1": {
+            "Clear": 0.956,
+            "Drive": 0.7235,
+            "Drop": 0.8926,
+            "Lift": 0.8637,
+            "Net": 0.9775,
+            "Serve": 1.0,
+            "Smash": 0.9002
+          }
+        }
+      }
+    },
+    "without_court_m": {
+      "overall_ensemble": {
+        "n": 16488,
+        "accuracy": 0.8896,
+        "macro_f1": 0.8812,
+        "per_class_f1": {
+          "Clear": 0.9546,
+          "Drive": 0.6826,
+          "Drop": 0.8521,
+          "Lift": 0.8465,
+          "Net": 0.9683,
+          "Serve": 1.0,
+          "Smash": 0.8645
+        }
+      },
+      "overall_seq": {
+        "n": 16488,
+        "accuracy": 0.8897,
+        "macro_f1": 0.88,
+        "per_class_f1": {
+          "Clear": 0.9512,
+          "Drive": 0.6849,
+          "Drop": 0.8467,
+          "Lift": 0.8545,
+          "Net": 0.9677,
+          "Serve": 1.0,
+          "Smash": 0.8552
+        }
+      },
+      "overall_hgb": {
+        "n": 16488,
+        "accuracy": 0.8732,
+        "macro_f1": 0.8657,
+        "per_class_f1": {
+          "Clear": 0.9425,
+          "Drive": 0.6405,
+          "Drop": 0.8428,
+          "Lift": 0.8168,
+          "Net": 0.961,
+          "Serve": 1.0,
+          "Smash": 0.8563
+        }
+      },
+      "by_family": {
+        "rear_broadcast": {
+          "n": 4122,
+          "accuracy": 0.8855,
+          "macro_f1": 0.8781,
+          "per_class_f1": {
+            "Clear": 0.961,
+            "Drive": 0.6667,
+            "Drop": 0.8519,
+            "Lift": 0.8361,
+            "Net": 0.9667,
+            "Serve": 1.0,
+            "Smash": 0.8641
+          }
+        },
+        "rear_low_club": {
+          "n": 4122,
+          "accuracy": 0.8802,
+          "macro_f1": 0.8732,
+          "per_class_f1": {
+            "Clear": 0.9469,
+            "Drive": 0.6742,
+            "Drop": 0.841,
+            "Lift": 0.8338,
+            "Net": 0.9618,
+            "Serve": 1.0,
+            "Smash": 0.8549
+          }
+        },
+        "oblique_corner": {
+          "n": 4122,
+          "accuracy": 0.8942,
+          "macro_f1": 0.8852,
+          "per_class_f1": {
+            "Clear": 0.9553,
+            "Drive": 0.6995,
+            "Drop": 0.8476,
+            "Lift": 0.8573,
+            "Net": 0.9699,
+            "Serve": 1.0,
+            "Smash": 0.8666
+          }
+        },
+        "side_net": {
+          "n": 4122,
+          "accuracy": 0.8986,
+          "macro_f1": 0.8885,
+          "per_class_f1": {
+            "Clear": 0.9554,
+            "Drive": 0.6917,
+            "Drop": 0.8678,
+            "Lift": 0.8577,
+            "Net": 0.9747,
+            "Serve": 1.0,
+            "Smash": 0.8722
+          }
+        }
+      }
+    }
+  },
+  "motion_v3": {
+    "n_train": 42142,
+    "n_test_transitions": 4122,
+    "uncond_mae_m": 0.5586,
+    "uncond_within_1m": 0.8872,
+    "cond_mae_m": 0.4817,
+    "cond_within_1m": 0.9262,
+    "weights_kb": 46.9
+  }
+}

@@ -7,6 +7,7 @@ from ai_core.players import (
     auto_init_players_from_detections,
     detect_match_mode_from_frames,
     detect_players_yolo_batch,
+    filter_court_player_detections,
     filter_image_player_detections,
     recover_missing_players_from_neighbors,
     require_yolo_pose_model,
@@ -79,19 +80,83 @@ def probe_video_auto_setup(
     raw_dets_list = suppress_static_spectators(raw_dets_list, vw, vh)
     play_axis = estimate_play_axis(raw_dets_list, vw, vh) if raw_dets_list else None
 
+    setup_H: Optional[np.ndarray] = None
+    setup_dims: Optional[Dict[str, float]] = None
+    if detector_batch_fn is None and raw_dets_list:
+        try:
+            from ai_core.court import auto_detect_court_points, calibrate_court
+            from ai_core.court_metric import auto_detect_metric_homographies, validate_metric_homography
+            from ai_core.multi_view import validate_auto_homography
+
+            px_dets_for_val = [
+                [
+                    {
+                        "foot_px": [
+                            (float(d["bbox_px"][0]) + float(d["bbox_px"][2])) * 0.5,
+                            float(d["bbox_px"][3]),
+                        ],
+                        "bbox_px": d["bbox_px"],
+                    }
+                    for d in fd
+                    if d.get("bbox_px") and len(d["bbox_px"]) >= 4
+                ]
+                for fd in raw_dets_list
+            ]
+            for m_res in auto_detect_metric_homographies(
+                video_path,
+                start_frame=0,
+                total_frames=scope,
+                fractions=(0.20, 0.50, 0.80),
+                top_k=6,
+            ):
+                H_cand = np.array(m_res["homography_img_to_court"], dtype=np.float64).reshape(3, 3)
+                chk = validate_metric_homography(H_cand, px_dets_for_val, mode="doubles")
+                if chk["ok"]:
+                    setup_H = H_cand
+                    setup_dims = {"width": 6.1, "length": 13.4, "net_y": 6.7}
+                    break
+            if setup_H is None:
+                auto_c = auto_detect_court_points(
+                    video_path, mode="doubles", max_frames=min(scope, 450) if scope > 0 else 450
+                )
+                if (
+                    not auto_c.get("fallback_manual")
+                    and len(auto_c.get("calib_points") or []) >= 6
+                    and float(auto_c.get("detection_score", 0.0)) >= 0.52
+                ):
+                    c_meta = calibrate_court(auto_c["calib_points"], mode="doubles")
+                    H_cand = np.array(c_meta["homography_img_to_court"], dtype=np.float64).reshape(3, 3)
+                    dims_cand = c_meta["dims_m"]
+                    if float(c_meta.get("reproj_error_m", 999.0)) <= 0.30 and (
+                        play_axis is None
+                        or validate_auto_homography(H_cand, dims_cand, raw_dets_list, play_axis, vw, vh, mode="doubles")
+                    ):
+                        setup_H = H_cand
+                        setup_dims = dims_cand
+        except Exception:
+            setup_H = None
+            setup_dims = None
+
     req_mode = mode if mode in ("singles", "doubles", "auto") else "auto"
     mode_info = None
     if req_mode == "auto" and raw_dets_list:
-        mode_info = detect_match_mode_from_frames(raw_dets_list, None, None, vh, vw, play_axis=play_axis)
+        mode_info = detect_match_mode_from_frames(raw_dets_list, setup_H, setup_dims, vh, vw, play_axis=play_axis)
         resolved_mode = mode_info["mode"]
     else:
         resolved_mode = "singles" if req_mode == "singles" else "doubles"
 
-    sample_frames = [
-        filter_image_player_detections(dets, vh, vw, mode=resolved_mode, play_axis=play_axis)
-        for dets in raw_dets_list
-    ]
-    best_seed = select_best_seed_frame_dets(sample_frames, mode=resolved_mode, dims_m=None, play_axis=play_axis) if sample_frames else []
+    if setup_H is not None and setup_dims is not None:
+        sample_frames = [
+            filter_court_player_detections(dets, setup_H, setup_dims, vh, vw, mode=resolved_mode)
+            for dets in raw_dets_list
+        ]
+    else:
+        sample_frames = [
+            filter_image_player_detections(dets, vh, vw, mode=resolved_mode, play_axis=play_axis)
+            for dets in raw_dets_list
+        ]
+    seed_dims = setup_dims if setup_H is not None else None
+    best_seed = select_best_seed_frame_dets(sample_frames, mode=resolved_mode, dims_m=seed_dims, play_axis=play_axis) if sample_frames else []
     anchor_frame = (
         next((i for i, ds in zip(sampled_indices, sample_frames) if ds is best_seed), sampled_indices[0])
         if best_seed
@@ -99,12 +164,12 @@ def probe_video_auto_setup(
     )
     nearby_samples = [ds for _idx_s, ds in zip(sampled_indices, sample_frames) if ds is not best_seed]
     merged_seed = (
-        recover_missing_players_from_neighbors(best_seed, nearby_samples, mode=resolved_mode, dims_m=None, play_axis=play_axis)
+        recover_missing_players_from_neighbors(best_seed, nearby_samples, mode=resolved_mode, dims_m=seed_dims, play_axis=play_axis)
         if best_seed
         else []
     )
     players_init = (
-        auto_init_players_from_detections(merged_seed, mode=resolved_mode, dims_m=None, fill_missing=False, play_axis=play_axis)
+        auto_init_players_from_detections(merged_seed, mode=resolved_mode, dims_m=seed_dims, fill_missing=False, play_axis=play_axis)
         if merged_seed
         else []
     )

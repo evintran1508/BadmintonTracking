@@ -31,3 +31,9 @@ performance:
   max_processing_ratio_gpu: 2.0
   max_processing_ratio_cpu: 8.0
 
+
+metric_court:
+  # Foot motion faster than this is not human walking or running on court (jump, lost ankle).
+  # Such windows are marked unmeasured (null), never clamped.
+  max_plausible_speed_mps: 9.0
+  speed_window_sec: 0.20

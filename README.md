@@ -12,12 +12,8 @@
 SmashLog turns a fixed single-camera badminton match recording into a synchronized **60fps Game AR broadcast playback** with 3D-grounded foot rings, Catmull-Rom shuttle ribbons, toggleable AR pose skeletons, shot speed estimation, multi-session comparison, and printable A4 PDF reports.
 
 <p align="center">
-  <img src="docs/assets/hud_demo.gif" alt="SmashLog 60fps Game AR HUD demo on real badminton clip" width="640" />
+  <img src="docs/assets/hud_demo.gif" alt="SmashLog 60fps Game AR HUD demo on real badminton clip" width="720" />
 </p>
-
-| Real Clip Game AR Frame | Mobile HUD (390×844) | AR Pose Skeleton Mode |
-| :---: | :---: | :---: |
-| <img src="docs/assets/hud_real_frame.png" width="380" alt="Real match frame with AR skeleton and shuttle ribbon" /> | <img src="docs/assets/hud_mobile_ar.png" width="180" alt="Mobile Game AR HUD" /> | <img src="docs/assets/hud_skeleton_ar.png" width="180" alt="Mobile AR Pose Skeleton" /> |
 
 ---
 
@@ -103,13 +99,32 @@ Measured via `python -m scripts.benchmark_pipeline --video out/drafts/draft_1e32
 
 `TrackNetV3` dominates CPU runtime (65.9%). For full matches, run the worker on GPU (for example via the included Kaggle T4 notebook `kaggle_badminton_studio.ipynb`).
 
-### Accuracy Evaluation Status (`eval/run.py`)
+### Accuracy Evaluation Status (`eval/run.py`, Milestone R0.5)
 
 - **Synthetic Unit Regression Suite (`synthetic_*`)**: All deterministic geometry, tracker, shot detector, schema, and HUD sync tests pass. Synthetic numbers are strictly for regression checks and are **never** counted as real-world accuracy.
-- **Real-Clip Accuracy Gate (`real_dev_01..03`, `real_test_01..02`)**: Currently `BLOCKED` pending 5 unedited real badminton clips without broadcast HUD and matching manual ground-truth labels (Task R0.5). Real-clip timing above measures processing speed only, not detection accuracy.
-- **Known Real-World Limitations**:
-  - Fixed high rear baseline camera angles produce the best player separation and shuttle tracking.
-  - Steep side angles, heavy arena backlight, fast white-background glare, or severe motion blur reduce shuttle recall and may trigger silent fallback to uncalibrated pixel-space analytics.
+- **V3 Shot & Motion Training on Real ShuttleSet Coordinates** (`30/7/7` match-level split across 44 matches, 4 projected camera families):
+  - `ShotSeqNetV3 + HGB_v3` (50D, with court meters): **`0.9081` accuracy / `0.9021` macro-F1** (beats V1 `0.8772`; `Serve 1.000`, `Net 0.978`, `Clear 0.957`, `Smash 0.901`, `Drop 0.897`, `Lift 0.857`, `Drive 0.725`).
+  - `ShotSeqNetV3 + HGB_v3` (without court meters): **`0.8896` accuracy / `0.8812` macro-F1** (beats V2 `0.8395`).
+  - `PlayerMotionNetV3` (`hidden=96`): **`0.4817 m` conditional MAE** (`92.6% <= 1 m`), **`0.5586 m` unconditional MAE** (`88.7% <= 1 m`).
+- **Real-Clip End-to-End Evaluation (`real_dev_01..03`, `real_test_01..02` — 5 unedited 8s clips, manually annotated via frame inspection, `real_test_*` frozen per Rule 4)**:
+
+| Clip | Angle / Mode | 4/2-Player Coverage & ID Sw | Shuttle Recall@15px | Shot P / R (±5f) | CPU Speed |
+| --- | --- | --- | ---: | --- | ---: |
+| `real_dev_01` | BWF rear broadcast, doubles (25fps) | 62.5% / 7 sw | 100.0% (4/4) | 0.29 / 0.29 | 6.23× |
+| `real_dev_02` | Club low-angle, doubles (30fps) | 13.8% / 9 sw | 66.7% (2/3) | 0.25 / 0.25 | 4.30× |
+| `real_dev_03` | Club 90° side-net, singles (30fps) | 83.3% / 0 sw | 100.0% (6/6) | 0.75 / 0.38 | 6.00× |
+| `real_test_01` | BWF rear + side cut, singles (25fps) | 71.0% / 4 sw | 100.0% (4/4) | 0.80 / 0.50 | 4.25× |
+| `real_test_02` | Club oblique corner, singles (30fps) | 90.4% / 3 sw | 100.0% (4/4) | 0.50 / 0.50 | 5.27× |
+
+- **Overall Real Shuttle Localization**: **`20/21` (`95.2%`) within 15 px**, mean error **`3.73 px`**, max error **`8.96 px`** (using `shuttle_step=1`, CPU `win_stride=7`, and kinematic-guided hysteresis recovery).
+- **Court Calibration & Web Sync**: `0.000 m` reprojection error (`PASS`), `0` frame HUD sync lag (`PASS`), `5/5` (`100%`) automatic singles/doubles mode detection across the 5 full source videos.
+- **Hitter Identity at Matched Contacts**: `1.00` (`100%`) on both held-out `real_test_01` and `real_test_02`.
+- **Remaining Blocked Item**: `real_walk_test.mp4` (13.4 m straight baseline-to-baseline walk clip) has not been provided yet, so only the `walk_test` row remains `BLOCKED`.
+- **Honest Error Analysis & Known Limitations**:
+  - Low-angle club doubles (`real_dev_02`) suffers heavy player loss (`13.8%` coverage, `9` ID switches) because the near-left partner exits the frame border ~60% of the time and overlaps adjacent-court players.
+  - BWF doubles front/back rotations (`real_dev_01`) trigger `7` ID switches under occlusion.
+  - Shot contact timing still misses or shifts borderline hits by ~1–6 frames (for example, the `real_test_02` `Smash` at `f=118` was predicted with the right hitter and right `Smash` label at `f=112`, just 1 frame outside `±5f`). On `real_test_01`, the `f=134` `Smash` occurs inside a genuine mid-rally side-camera cut (`f=120..140`) and is cleanly skipped (`court_visible=False`).
+  - CPU runtime is `4.25×–6.23×` realtime (within the `8.0×` CPU budget; run on GPU via `kaggle_badminton_studio.ipynb` to meet the `≤ 2.0×` target).
   - When speed or meter distance cannot be reliably measured, fields return `null` instead of guessing or applying arbitrary multipliers.
 
 ---

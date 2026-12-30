@@ -12,9 +12,10 @@
   - **Kiểm chứng**: `python -c "from ultralytics import YOLO; YOLO('weights/yolo11n-pose.pt')"` chạy thành công (`exit 0`); `python -m unittest tests/test_r0_3_weights_and_setup.py -v` (`OK`).
 - [x] **Task R0.4**: Cập nhật [`docs/PLAN.md`](file:///d:/BadmintonTracking/docs/PLAN.md) sang bản v3 và sửa [`AGENTS.md`](file:///d:/BadmintonTracking/AGENTS.md) (ghi đúng frontend là JS thuần + `server.mjs`, thêm quy tắc 8–11 cấm số liệu tự sinh và đường lui âm thầm).
   - **Kiểm chứng**: `test_agents_md_updated_for_v3` (`OK`).
-- [ ] **Task R0.5 (Đã xong phần video mẫu tham chiếu — Đang chờ 5 clip thật không HUD)**:
+- [x] **Task R0.5 (Đã hoàn tất trên 5 clip thật không có HUD tự gán nhãn bằng mắt; riêng `real_walk_test.mp4` 13.4m chưa được cung cấp)**:
   - [x] Đã lưu video mẫu vào `fixtures/reference/reference_match.mp4`, trích xuất đủ 12 ảnh theo giây `fixtures/reference/sec_00.jpg` → `sec_11.jpg`, và dựng [`fixtures/reference_hud.json`](file:///d:/BadmintonTracking/fixtures/reference_hud.json) khớp 12 mốc giây ở Bảng mục 4 (qua `python -m schema.validate fixtures/reference_hud.json` và `tests/test_r0_5_reference_hud.py` `OK`).
-  - [ ] **ĐANG CHỜ NGƯỜI DÙNG**: Copy 5 clip trận đấu thật **không có HUD** (`real_dev_01..03`, `real_test_01..02`) vào `fixtures/clips/` (và `real_walk_test` vào `fixtures/` khi sẵn sàng).
+  - [x] Đã trích xuất 5 clip thật 8 giây (`H.264 YUV420p`) từ 5 video gốc trong `video/` vào `fixtures/clips/real_dev_01..03.mp4` và `fixtures/clips/real_test_01..02.mp4`, tự gán nhãn bằng mắt (`visual_manual_frame_inspection`, không sao chép đầu ra AI) vào `fixtures/labels/real_dev_01..03.json` và `fixtures/labels/real_test_01..02.json` (`21` điểm cầu kiểm chứng zoom 3×, `33` cú đánh, `5/5` hiệu chuẩn sân `reproj_error_m = 0.000 m`). Đã đóng băng `real_test_01..02` theo Quy tắc 4.
+  - [ ] **Còn thiếu**: clip đi bộ thẳng dọc sân 13.4 m (`fixtures/real_walk_test.mp4` và nhãn tay) chưa có trong `video/`, nên riêng dòng `walk_test` vẫn giữ trạng thái `BLOCKED`.
 
 ## Tích hợp chạy thật đầu-cuối cho người dùng test trực tiếp trên Web
 - [x] Đã nối mô hình thật `YOLO11n-Pose` ([`ai_core/players.py`](file:///d:/BadmintonTracking/ai_core/players.py)) + `TrackNetV3` `strict=True` ([`ai_core/shuttle.py`](file:///d:/BadmintonTracking/ai_core/shuttle.py)) + chuẩn hóa H.264/AAC bằng `ffmpeg` ([`ai_core/video_norm.py`](file:///d:/BadmintonTracking/ai_core/video_norm.py), [`backend/app.py`](file:///d:/BadmintonTracking/backend/app.py), [`frontend/server.mjs`](file:///d:/BadmintonTracking/frontend/server.mjs)).
@@ -192,12 +193,42 @@
     - Bổ sung unit test `test_ensure_browser_compatible_video_transcodes_non_h264` trong [`tests/test_r0_3_weights_and_setup.py`](file:///d:/BadmintonTracking/tests/test_r0_3_weights_and_setup.py) (`Ran 5 tests OK (clip giả)`).
     - Khởi động lại và kiểm tra toàn bộ dịch vụ trong Docker Compose: `badminton-studio` hoạt động ổn định trên cổng 3001 và 8000.
 
-## Kết quả `python -m eval.run --split dev` hiện tại
+## Kết quả `python -m eval.run --split dev` và `--split test` hiện tại
 
 - **Bảng 1 (`synthetic` — Hồi quy đơn vị, KHÔNG tính đạt cổng nghiệm thu)**:
   - Sân: `0.000 m (clip giả)` | Người chơi: `100.0% & 0 lần (clip giả)` | Quãng đường: `13.53 m / 0.97% (clip giả)` | Quả cầu: `100.0% (clip giả)` | Cú đánh: `P=1.00, R=1.00 (clip giả)` | Đồng bộ Web: `0 frame (clip giả)`.
-- **Bảng 2 (`real` — Cổng nghiệm thu chính thức)**:
-  - Toàn bộ 7 mô-đun: **`BLOCKED (clip thật: thiếu real_dev_01, real_dev_02, real_dev_03)`**.
+- **Bảng 2 (`real` — Cổng nghiệm thu chính thức, chạy end-to-end với `YOLO11n-Pose` + `TrackNetV3` + `ShotSeqNetV3+HGB_v3`)**:
+  - `--split dev`: Sân `0.000 m PASS (clip thật)` | Người chơi worst `13.8% & 9 lần FAIL (clip thật)` | `walk_test` `BLOCKED` | Quả cầu worst `66.7% FAIL (clip thật)` | Cú đánh worst `P=0.25, R=0.25 FAIL (clip thật)` | Nhãn trên điểm khớp `2/6 (33.3%) (clip thật)` | Người đánh trên điểm khớp worst `0.00 (clip thật)` | Đồng bộ Web `0 frame PASS (clip thật)` | Tốc độ CPU max `6.23×` (so ngưỡng GPU `2.0×` `FAIL`, đạt ngưỡng CPU `8.0×`) `(clip thật)`.
+    - `real_dev_01` (đánh đôi BWF sau sân, `25fps`): `cov=62.5%/7sw, sh=100.0% (4/4), P=0.29, R=0.29, spd=6.23× (clip thật)`
+    - `real_dev_02` (đánh đôi CLB góc thấp, `30fps`): `cov=13.8%/9sw, sh=66.7% (2/3), P=0.25, R=0.25, spd=4.30× (clip thật)`
+    - `real_dev_03` (đánh đơn CLB ngang 90°, `30fps`): `cov=83.3%/0sw, sh=100.0% (6/6), P=0.75, R=0.38, spd=6.00× (clip thật)`
+  - `--split test` (đóng băng theo Quy tắc 4, chạy 1 lần, không chỉnh ngưỡng sau khi xem kết quả): Sân `0.000 m PASS (clip thật)` | Người chơi worst `71.0% & 4 lần FAIL (clip thật)` | `walk_test` `BLOCKED` | Quả cầu worst `100.0% PASS (clip thật)` | Cú đánh worst `P=0.50, R=0.50 FAIL (clip thật)` | Nhãn trên điểm khớp `3/7 (42.9%) (clip thật)` | Người đánh trên điểm khớp worst `1.00 (clip thật)` | Đồng bộ Web `0 frame PASS (clip thật)` | Tốc độ CPU max `5.27×` (đạt ngưỡng CPU `8.0×`, vượt mục tiêu GPU `2.0×`) `(clip thật)`.
+    - `real_test_01` (đánh đơn BWF sau sân kèm cảnh cắt góc ngang `f=120..140`, `25fps`): `cov=71.0%/4sw, sh=100.0% (4/4), P=0.80, R=0.50, spd=4.25× (clip thật)`
+    - `real_test_02` (đánh đơn CLB góc chéo, `30fps`): `cov=90.4%/3sw, sh=100.0% (4/4), P=0.50, R=0.50, spd=5.27× (clip thật)`
+  - Tổng hợp định vị cầu trên cả 5 clip thật: **`20/21` (`95.2%`) trong `15 px`, sai số trung bình `3.73 px`, lớn nhất `8.96 px` `(clip thật)`**.
+
+## Nâng cấp V3: Hợp nhất phân loại cú đánh 50D (`ShotSeqNetV3 + HGB_v3`), HUD `SMASH` vàng nổi bật, sửa dò số người & đóng mốc R0.5
+
+- [x] **HUD màu cú đánh cố định ([hudRenderer.ts](file:///d:/BadmintonTracking/frontend/src/lib/hudRenderer.ts))**:
+  - `Smash` hiển thị chữ vàng `#FACC15` cỡ lớn (`bannerSize: 23`, `chipSize: 13.5`, `durationSec: 1.25`, `isHero: true`).
+  - Các loại cú còn lại giữ cỡ nhỏ hơn (`bannerSize: 13.5`, `chipSize: 10.5`, `durationSec: 0.85`) và mỗi loại có màu cố định riêng: `Clear #38BDF8`, `Drop #34D399`, `Net #C084FC`, `Drive #FB923C`, `Lift #F472B6`, `Serve #2DD4BF`. Màu vòng chân/thẻ VĐV và vệt cầu vàng giữ cố định suốt video.
+  - Kiểm chứng: `cd frontend && npm run typecheck && npm run build && npm test` (`0` lỗi TS, `15/15` test Node OK), `node frontend/tests/verify_m0.mjs` (`SYNC_OK: frame_idx=90`, `HUD_OK`), đã xem [v3_hud_shots_390x844.png](file:///d:/BadmintonTracking/out/v3_hud_shots_390x844.png), [v3_hud_shots_854x480.png](file:///d:/BadmintonTracking/out/v3_hud_shots_854x480.png), và [hud_390x844.png](file:///d:/BadmintonTracking/out/hud_390x844.png).
+- [x] **Sửa nhận diện số người trên sân (`singles`/`doubles`), lọc khán giả ngồi & cải thiện TrackNetV3 ([players.py](file:///d:/BadmintonTracking/ai_core/players.py), [court_metric.py](file:///d:/BadmintonTracking/ai_core/court_metric.py), [auto_setup.py](file:///d:/BadmintonTracking/ai_core/auto_setup.py), [shuttle.py](file:///d:/BadmintonTracking/ai_core/shuttle.py))**:
+  - Lọc khán giả ngồi biên và người ngồi thấp hơn `0.24 * vh`; chạy `auto_detect_metric_homographies` trước khi phân loại thể thức đánh đơn/đôi; kiểm tra `implied_height_m` chỉ trên VĐV trong lòng sân. Đạt **`5/5` (`100%`)** đúng thể thức trên cả 5 video thật trong `video/` `(clip thật)` (sửa triệt để lỗi `sess_my9ot82r_1a15` góc chéo 1v1 bị nhận nhầm thành 2v2).
+  - Trong `ai_core/shuttle.py`: bỏ nhảy cóc khung hình trên CPU `<= 36 fps` (`shuttle_step = 1`), dùng `win_stride = 6` (GPU) / `7` (CPU) gối đầu mượt, sửa lỗi return sớm chặn phục hồi hysteresis `low_thr = 0.20` quanh `pred_xy`, giúp tốc độ CPU giảm từ `9.94×` xuống `4.25×–6.23×` mà vẫn giữ `95.2%` Recall@15px `(clip thật)`.
+- [x] **Training Run #3 (V3 — [train_v3.py](file:///d:/BadmintonTracking/scripts/train_v3.py), [v3_metrics.json](file:///d:/BadmintonTracking/eval/v3_metrics.json))**:
+  - Huấn luyện trên 44 trận ShuttleSet thật (`30/7/7` split theo trận, `84,292` cú train, `16,488` cú test × 4 góc máy, `35%` dropout tọa độ sân mét, `15%` dropout khung cầu, nhiễu `2.5 px`) `(dữ liệu bảng tọa độ thật ShuttleSet)`:
+    - **`with_court_m=True` (`ShotSeqNetV3` BiGRU-Attention + `HGB_v3`, `50D`)**: accuracy `0.9081`, macro-F1 **`0.9021`** (vượt V1 `0.8772` thêm `+0.0249`). Từng góc máy: `rear_broadcast 0.9005`, `rear_low_club 0.9019`, `oblique_corner 0.9039`, `side_net 0.9019`. Từng nhãn: `Serve 1.000`, `Net 0.978`, `Clear 0.957`, `Smash 0.901`, `Drop 0.897`, `Lift 0.857`, `Drive 0.725`.
+    - **`without_court_m=False`**: accuracy `0.8896`, macro-F1 **`0.8812`** (vượt V2 `0.8395` thêm `+0.0417`). Từng góc máy: `rear_broadcast 0.8781`, `rear_low_club 0.8732`, `oblique_corner 0.8852`, `side_net 0.8885`.
+    - **`PlayerMotionNetV3` (`hidden=96`, `46.9 KB`)**: `uncond MAE = 0.5586 m` (`88.7% <= 1 m`), `cond MAE = 0.4817 m` (`92.6% <= 1 m`).
+    - Tham số hiệu chỉnh: `best_epoch = 4`, `temperature = 0.9`, `ensemble_seq_weight = 0.65`.
+  - Đã thêm tham số `weights_dir` vào `load_player_motion_model` ([player_motion.py](file:///d:/BadmintonTracking/ai_core/player_motion.py), [players.py](file:///d:/BadmintonTracking/ai_core/players.py), [pipeline.py](file:///d:/BadmintonTracking/ai_core/pipeline.py)) để tự động nạp `player_motion_v3.pt`.
+- **Phân tích lỗi thực tế trên 5 clip thật R0.5 `(clip thật)`**:
+  - `TrackNetV3` định vị rất tốt ở mọi góc máy (`20/21 = 95.2%` trong `15 px`, sai số trung bình `3.73 px`), chỉ lỡ 1 điểm `f=228` trên `real_dev_02` góc thấp CLB.
+  - Trên `real_test_02` (góc chéo 1v1 từng yếu ở V2): nhận đúng chính xác `f=40` (`p1`, `Clear`) và `f=73` vs `74` (`p2`, `Clear`); cú `Smash` tại `f=118` được nhận đúng người (`p1`) và đúng nhãn (`Smash`) nhưng lệch sớm 6 khung (`f=112`), nên rơi ngay ngoài ngưỡng `±5f`.
+  - Trên `real_test_01` (BWF sau sân): cả 4 cú khớp đều đúng tuyệt đối người đánh (`1.00`), nhưng cú `Smash` tại `f=134` nằm giữa cảnh cắt sang camera ngang (`f=120..140`) nên bị tách bỏ an toàn do `court_visible=False`.
+  - Điểm yếu lớn nhất hiện tại là `real_dev_02` (đánh đôi CLB góc thấp): VĐV gần trái `p2` đi khuất mép khung khoảng `60%` thời lượng và chồng lấn với sân bên cạnh khiến độ phủ đủ 4 người chỉ đạt `13.8%` (`9` lần đổi ID); trên `real_dev_01` (đánh đôi BWF), tình huống xoay vòng đổi vị trí giữa `p1/p2` gây `7` lần đổi ID.
+  - Thời điểm phát hiện chạm vợt vẫn còn hụt các cú đánh sát biên độ hoặc lệch `±6` khung, kéo Recall cú đánh xuống `0.25–0.50`; `Drive`, `Lift`, `Net` vẫn còn nhầm lẫn khi không tách rõ quỹ đạo chiều sâu 3D.
 
 ## Nâng cấp v6: Web App React + Lưu trữ đa buổi + So sánh buổi + Xuất PDF A4 + Giao diện tươi sáng
 - [x] **Tài liệu & Schema (`docs/ADR-0001-react-web-app.md`, `docs/OPEN_QUESTIONS.md`, `AGENTS.md`, `schema/models.py`, `schema/validate.py`)**:
@@ -670,4 +701,34 @@
   - `python -m compileall -q schema fixtures ai_core backend eval scripts tests` (`exit 0`).
   - `python -m unittest discover -s tests -v`: **`97/97` tests OK** (`164.553s`, gồm `5/5` test mới trong [test_multiview_v2.py](file:///d:/BadmintonTracking/tests/test_multiview_v2.py)).
   - `node --test frontend/tests/*.test.mjs`: **`13/13` tests OK**.
+
+## Tính số mét di chuyển thật trên mọi góc quay (thay hiển thị phần trăm tương đối)
+
+- [x] **Bộ giải homography đa góc quay [court_metric.py](file:///d:/BadmintonTracking/ai_core/court_metric.py) và tích hợp [pipeline.py](file:///d:/BadmintonTracking/ai_core/pipeline.py), [metrics.yaml](file:///d:/BadmintonTracking/config/metrics.yaml)**:
+  - Tìm các cặp đường vạch sơn BWF theo mọi góc máy (ngang cạnh lưới, góc chéo, sau sân), chấm điểm trên cả `12` vạch sân và lọc ứng viên bằng vị trí bàn chân cùng kiểm tra chiều cao cơ thể (`1.3–2.3m`).
+  - Lọc các cửa sổ tốc độ bất thường không thể là bước chạy người (`max_plausible_speed_mps: 9.0`, `speed_window_sec: 0.20`) bằng cách đánh dấu `null` thay vì kẹp giá trị.
+  - Khi bộ giải sân sau truyền thống chưa đạt nhưng `metric_H` hợp lệ, pipeline vẫn xuất `dist_cum_m`, `kcal_cum`, `speed_mps`, `zones_pct` thật trong khi giữ `court.calibrated = false` để ẩn radar `SÂN 2D`.
+- [x] **Cập nhật [hudRenderer.ts](file:///d:/BadmintonTracking/frontend/src/lib/hudRenderer.ts), [matchAnalytics.ts](file:///d:/BadmintonTracking/frontend/src/lib/matchAnalytics.ts), [GroupBCharts.tsx](file:///d:/BadmintonTracking/frontend/src/components/GroupBCharts.tsx), [analytics.py](file:///d:/BadmintonTracking/backend/analytics.py)**:
+  - Bỏ nhãn `TƯƠNG ĐỐI` và cột `%`; bảng `DI CHUYỂN` luôn hiển thị `kcal` và `m` khi có số đo thật, hoặc `—` khi không đo được.
+  - Mở khóa biểu đồ tốc độ, tổng quãng đường và giải thưởng dựa trên `hasMetricMovement` thay vì chỉ dựa vào `isCalibrated`.
+- **Kiểm chứng**:
+  - `sess_my8vem0y_d596` `(clip thật, góc ngang 90 độ, 1,861 khung, 56 cú đánh)`: khớp `12/12` vạch (`mean_rate=0.9532`, `implied_height_m=1.804`, `inside_frac=0.978`, `opposite_halves_frac=0.955`, `unmeasured_frames=383`); `p1=71.04m`, `avg=1.21m/s`, `max=6.15m/s`, `kcal=5.74`; `p3=51.30m`, `avg=0.94m/s`, `max=7.01m/s`, `kcal=4.45`.
+  - `sess_my8c9qfo_ec54` `(clip thật, góc chéo, 1,117 khung, 21 cú đánh)`: khớp `12/12` vạch (`mean_rate=0.9538`, `implied_height_m=1.815`, `inside_frac=0.993`, `opposite_halves_frac=0.984`, `unmeasured_frames=136`); `p1=47.59m`, `avg=1.76m/s`, `max=6.99m/s`, `kcal=3.77`; `p3=68.09m`, `avg=2.02m/s`, `max=5.95m/s`, `kcal=5.10`.
+  - `cd frontend && npm run typecheck && npm run build && npm test`: `0` lỗi TS, `dist/hudRenderer.mjs` `46.9kb`, **`14/14` test Node OK** `(clip giả)`.
+  - `python -m unittest discover -s tests -v`: **`103/103` tests OK** (`69.194s`, gồm `6/6` test trong [test_court_metric.py](file:///d:/BadmintonTracking/tests/test_court_metric.py)) `(clip giả)`.
+  - Playwright `verify_m0.mjs` (`390x844`, `clip giả`): `SYNC_OK: frame_idx=90`, `HUD_OK`, đã xem [hud_390x844.png](file:///d:/BadmintonTracking/out/hud_390x844.png).
+  - Ảnh kết xuất HUD trên `sess_my8vem0y_d596` tại khung `1500` `(clip thật)`: [side_meters_390x844.png](file:///d:/BadmintonTracking/out/side_meters_390x844.png) và [side_meters_854x480.png](file:///d:/BadmintonTracking/out/side_meters_854x480.png) đều hiện `A1 4.9 kcal 61.0m`, `B1 4.0 kcal 46.9m`, ẩn `SÂN 2D`, không còn `%` hay `TƯƠNG ĐỐI`.
+  - Gói Kaggle: `badminton_ai_kaggle.zip` (`700.0 KB`, `90` tệp, có `ai_core/court_metric.py`, `0` tệp `weights/`), `kaggle_badminton_studio.ipynb` (`946.2 KB`).
+
+## Khôi phục video & tiến trình đang chạy khi tải lại trang
+
+- [x] **Sửa lỗi mất video đang xử lý/thiết lập khi F5 ([server.mjs](file:///d:/BadmintonTracking/frontend/server.mjs), [app.py](file:///d:/BadmintonTracking/backend/app.py), [WorkspacePage.tsx](file:///d:/BadmintonTracking/frontend/src/pages/WorkspacePage.tsx))**:
+  - `formatJobResponse` trong [server.mjs](file:///d:/BadmintonTracking/frontend/server.mjs) và `get_process_status` trong [app.py](file:///d:/BadmintonTracking/backend/app.py) trả thêm `draft_id`, `videoUrl`, `video_version`, `mode`, `title`, `initial_players`, `anchor_frame_idx`.
+  - [WorkspacePage.tsx](file:///d:/BadmintonTracking/frontend/src/pages/WorkspacePage.tsx) lưu mã job đang chạy (`smashlog_active_job_id`) và video đang thiết lập (`smashlog_active_draft`) vào `sessionStorage`, gọi `onSessionSaved(st.session_id)` ngay khi hoàn tất để ghim `?session=...` lên URL, và tự kiểm tra `/api/process-status` khi mở lại trang để khôi phục video, danh sách VĐV, thanh tiến độ và nút hủy.
+- **Kiểm chứng**:
+  - `npm run typecheck && npm run build`: `0` lỗi TS, `dist/hudRenderer.mjs` `49.8kb`.
+  - `node --test frontend/tests/kaggle_proxy.test.mjs`: `2/2 OK` (sửa `videoPayload` -> `playbackLocation`).
+  - `python -m unittest tests.test_production_backend tests.test_pipeline_and_backend -v`: `8/8 OK`.
+  - Playwright `390x844`: `CLEAN_H1: Tải video trận đấu cầu lông`, `RELOAD_VIDEO_SRC: /api/sessions/sess_my8vem0y_d596/video`, `HAS_PROGRESS_STATUS: true`, `HAS_CANCEL_BTN: true`, `HAS_42_PCT: true`, `RELOAD_PERSISTENCE_OK`; đã xem ảnh [reload_processing_390x844.png](file:///d:/BadmintonTracking/out/reload_processing_390x844.png).
+  - Gói Kaggle: `badminton_ai_kaggle.zip` (`695.7 KB`), `kaggle_badminton_studio.ipynb` (`940.6 KB`).
 

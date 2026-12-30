@@ -331,7 +331,7 @@ def filter_image_player_detections(
             continue
         if vw > 0 and (cx < vw * 0.04 or cx > vw * 0.96) and bh < vh * 0.28:
             continue
-        if vw > 0 and (cx < vw * 0.16 or cx > vw * 0.84) and _is_seated_person_px(d.get("keypoints")):
+        if vw > 0 and (cx < vw * 0.16 or cx > vw * 0.84 or (vh > 0 and bh < vh * 0.24)) and _is_seated_person_px(d.get("keypoints")):
             continue
 
         fx, fy, used_ankle = select_foot_point(b, d.get("keypoints"))
@@ -845,13 +845,21 @@ def detect_match_mode_from_frames(
                 continue
             frames_evaluated += 1
             if play_axis is not None:
-                near_c = sum(1 for fx, fy, _bh in pts_px if play_axis.signed_pos(fx, fy) >= 0.0)
-                far_c = len(pts_px) - near_c
+                near_pts = [p for p in pts_px if play_axis.signed_pos(p[0], p[1]) >= 0.0]
+                far_pts = [p for p in pts_px if play_axis.signed_pos(p[0], p[1]) < 0.0]
             else:
                 ys = sorted(p[1] for p in pts_px)
                 split_y = vh * 0.55 if (len(ys) == 1 or max(ys) - min(ys) < vh * 0.08) else (min(ys) + max(ys)) * 0.5
-                near_c = sum(1 for _fx, fy, _bh in pts_px if fy >= split_y)
-                far_c = sum(1 for _fx, fy, _bh in pts_px if fy < split_y)
+                near_pts = [p for p in pts_px if p[1] >= split_y]
+                far_pts = [p for p in pts_px if p[1] < split_y]
+            if near_pts:
+                max_nb = max(p[2] for p in near_pts)
+                near_pts = [p for p in near_pts if p[2] >= 0.65 * max_nb]
+            if far_pts:
+                max_fb = max(p[2] for p in far_pts)
+                far_pts = [p for p in far_pts if p[2] >= 0.65 * max_fb]
+            near_c = len(near_pts)
+            far_c = len(far_pts)
         else:
             pts_m: List[Tuple[float, float]] = []
             for d in dets:
@@ -863,7 +871,7 @@ def detect_match_mode_from_frames(
                 fx, fy, _ = select_foot_point(b, d.get("keypoints"))
                 xm, ym = px_to_court_m(H_outer, fx, fy)
                 if not is_inside_court_polygon(
-                    (xm, ym), outer_dims_m, margin_m=0.65, bbox_px=b, vh=vh, vw=vw, keypoints=d.get("keypoints")
+                    (xm, ym), outer_dims_m, margin_m=0.55, bbox_px=b, vh=vh, vw=vw, keypoints=d.get("keypoints")
                 ):
                     continue
                 if any(math.hypot(xm - px, ym - py) < 0.65 for px, py in pts_m):
@@ -886,15 +894,10 @@ def detect_match_mode_from_frames(
             singles_votes += 1.0 if (near_c == 1 and far_c == 1) else 0.5
 
     if frames_evaluated >= 3:
-        med_near = float(np.median(near_counts))
-        med_far = float(np.median(far_counts))
-        med_tot = float(np.median(tot_counts))
-        if med_tot <= 2.0 and med_near <= 1.0 and med_far <= 1.0:
-            resolved = "singles"
-        elif med_tot >= 3.0 or med_near >= 2.0 or med_far >= 2.0:
-            resolved = "doubles"
-        else:
-            resolved = "singles" if singles_votes > doubles_votes else "doubles"
+        doubles_frames = sum(
+            1 for n_c, f_c, t_c in zip(near_counts, far_counts, tot_counts) if t_c >= 3 or n_c >= 2 or f_c >= 2
+        )
+        resolved = "doubles" if (doubles_frames / frames_evaluated) >= 0.50 else "singles"
     else:
         resolved = "singles" if (singles_votes > doubles_votes and frames_evaluated > 0) else "doubles"
     return {
@@ -1887,8 +1890,8 @@ def track_players_in_video(
 
     motion_model = None
     if detector_fn is None:
-        from ai_core.player_motion import default_motion_model_path, load_player_motion_model
-        motion_model = load_player_motion_model(default_motion_model_path(weights_dir))
+        from ai_core.player_motion import load_player_motion_model
+        motion_model = load_player_motion_model(weights_dir=weights_dir)
 
     assigned_per_frame, id_switches = (
         assign_and_stitch_tracks(raw_frames, initial_players, H, motion_model=motion_model) if initial_players else ([], 0)

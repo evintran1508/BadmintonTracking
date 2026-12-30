@@ -50,6 +50,7 @@ jobs:
           python -m unittest \
             tests.test_schema \
             tests.test_court_calib \
+            tests.test_court_metric \
             tests.test_metrics \
             tests.test_mock_generator \
             tests.test_players_tracker \
@@ -57,6 +58,7 @@ jobs:
             tests.test_shot_classifier \
             tests.test_training_pipelines \
             tests.test_multiview_v2 \
+            tests.test_v3_pipeline \
             tests.test_shuttle_tracker \
             tests.test_uncalibrated_pipeline \
             tests.test_pipeline_and_backend \
