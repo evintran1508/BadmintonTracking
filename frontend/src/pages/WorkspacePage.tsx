@@ -139,6 +139,40 @@ function getTargetCourtCoords(mode: "doubles" | "singles"): Array<[number, numbe
   ];
 }
 
+const ACTIVE_JOB_STORAGE_KEY = "smashlog_active_job_id";
+const ACTIVE_DRAFT_STORAGE_KEY = "smashlog_active_draft";
+
+function readStoredJobId(): string | null {
+  try {
+    return window.sessionStorage.getItem(ACTIVE_JOB_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredJobId(jobId: string | null | undefined): void {
+  try {
+    if (jobId) window.sessionStorage.setItem(ACTIVE_JOB_STORAGE_KEY, jobId);
+    else window.sessionStorage.removeItem(ACTIVE_JOB_STORAGE_KEY);
+  } catch {}
+}
+
+function readStoredDraft(): any | null {
+  try {
+    const raw = window.sessionStorage.getItem(ACTIVE_DRAFT_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredDraft(draft: any | null): void {
+  try {
+    if (draft) window.sessionStorage.setItem(ACTIVE_DRAFT_STORAGE_KEY, JSON.stringify(draft));
+    else window.sessionStorage.removeItem(ACTIVE_DRAFT_STORAGE_KEY);
+  } catch {}
+}
+
 export function WorkspacePage({
   sessionId,
   initialTab,
@@ -162,6 +196,7 @@ export function WorkspacePage({
   const videoVersionRef = useRef<string | undefined>(undefined);
   const draftIdRef = useRef<string | undefined>(undefined);
   const activeJobIdRef = useRef<string | undefined>(undefined);
+  const pollLoopIdRef = useRef<number>(0);
   const isProbingFileRef = useRef(false);
   const scoreMgrRef = useRef(createScoreManager(sessionId || "default"));
 
@@ -238,6 +273,11 @@ export function WorkspacePage({
     videoVersionRef.current = undefined;
     draftIdRef.current = undefined;
     activeJobIdRef.current = undefined;
+    pollLoopIdRef.current += 1;
+    writeStoredJobId(null);
+    writeStoredDraft(null);
+    setIsProcessing(false);
+    setUploadProgressPct(null);
     setActiveSessionId(null);
     setActiveTab("setup");
     setIsCalibMode(false);
@@ -318,7 +358,142 @@ export function WorkspacePage({
     }
   }, []);
 
-  // Load match on mount or session change
+  const resumePollingJob = useCallback(
+    async (jobId: string | undefined, initialStatus?: any) => {
+      const myRun = ++pollLoopIdRef.current;
+      activeJobIdRef.current = jobId;
+      writeStoredJobId(jobId || null);
+      setIsProcessing(true);
+
+      const applyProgress = (st: any) => {
+        const pct = typeof st.progress === "number" ? Math.min(100, Math.max(0, st.progress)) : null;
+        setUploadProgressPct(pct);
+        if (st.status === "QUEUED") {
+          setUploadStatusText(
+            st.queue_position && st.queue_position > 1
+              ? `Đang xếp hàng chờ phân tích (vị trí #${st.queue_position})…`
+              : "Đang chuẩn bị phân tích…"
+          );
+          setUploadStatusTone("neutral");
+        } else if (st.status === "PROCESSING") {
+          const phase = pct ?? 0;
+          setUploadStatusText(
+            phase >= 95 ? "Đang tổng hợp thống kê trận đấu…" :
+            phase >= 57 ? "Đang theo dõi đường cầu…" :
+            phase === 56 ? "Đang đối chiếu vị trí VĐV…" :
+            phase > 10 ? "Đang theo dõi di chuyển VĐV…" : "Đang chuẩn bị phân tích…"
+          );
+          setUploadStatusTone("neutral");
+        }
+      };
+
+      const finishStatus = (st: any): boolean => {
+        if (st.status === "CANCELLED") {
+          writeStoredJobId(null);
+          setUploadStatusText("Đã hủy phân tích.");
+          setUploadStatusTone("neutral");
+          return true;
+        }
+        if (st.status === "COMPLETED" && st.match) {
+          writeStoredJobId(null);
+          writeStoredDraft(null);
+          setMatchData(st.match);
+          setIsEmpty(false);
+          setIsCalibMode(false);
+          setActiveTab("summary");
+          if (Number(st.match.video?.duration_sec) > 0) {
+            setVideoDurationSec(Number(st.match.video.duration_sec));
+          }
+          const sfDone = st.match.video?.start_frame || 0;
+          if (sfDone > 0) {
+            setPendingSeekSec(sfDone / (st.match.video?.fps || analysisFps));
+          }
+          if (st.session_id) {
+            setActiveSessionId(st.session_id);
+            onSessionSaved(st.session_id);
+          }
+          setUploadStatusText(`Hoàn tất phân tích (${st.match.shots.length} cú chạm cầu).`);
+          setUploadStatusTone("ok");
+          return true;
+        }
+        return false;
+      };
+
+      try {
+        if (initialStatus) {
+          applyProgress(initialStatus);
+          if (finishStatus(initialStatus)) return;
+        }
+        let pollErrors = 0;
+        while (pollLoopIdRef.current === myRun) {
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          if (pollLoopIdRef.current !== myRun) return;
+          let st: any;
+          try {
+            st = await pollAiProcessStatus(activeJobIdRef.current);
+            pollErrors = 0;
+          } catch (pollErr: any) {
+            pollErrors += 1;
+            if (pollErrors >= 4) throw pollErr;
+            continue;
+          }
+          if (pollLoopIdRef.current !== myRun) return;
+          applyProgress(st);
+          if (finishStatus(st)) return;
+          if (["FAILED", "IDLE", "COMPLETED"].includes(st.status)) {
+            writeStoredJobId(null);
+            throw new Error(st.error || "Phân tích thất bại");
+          }
+        }
+      } catch (err: any) {
+        if (pollLoopIdRef.current === myRun) {
+          writeStoredJobId(null);
+          setUploadStatusText(workflowErrorMessage(err, "Không thể phân tích video. Hãy thử lại."));
+          setUploadStatusTone("error");
+        }
+      } finally {
+        if (pollLoopIdRef.current === myRun) {
+          setIsProcessing(false);
+          setUploadProgressPct(null);
+        }
+      }
+    },
+    [analysisFps, onSessionSaved]
+  );
+
+  // Keep active uploaded draft metadata persisted across page reloads while in Setup step
+  useEffect(() => {
+    if (isEmpty || !hasUploadedVideo || activeSessionId || !videoSrc || videoSrc.startsWith("blob:")) return;
+    if (activeTab !== "setup") return;
+    writeStoredDraft({
+      draft_id: draftIdRef.current,
+      video_version: videoVersionRef.current,
+      videoUrl: videoSrc,
+      width: videoMetaDim.width,
+      height: videoMetaDim.height,
+      fps: uploadedFps,
+      durationSec: videoDurationSec,
+      mode,
+      title: sessionTitle,
+      assignedPlayers,
+      anchor_frame_idx: playerAnchorFrame,
+    });
+  }, [
+    isEmpty,
+    hasUploadedVideo,
+    activeSessionId,
+    activeTab,
+    videoSrc,
+    videoMetaDim,
+    uploadedFps,
+    videoDurationSec,
+    mode,
+    sessionTitle,
+    assignedPlayers,
+    playerAnchorFrame,
+  ]);
+
+  // Load match on mount or session change; auto-restore any active job or uploaded draft on reload
   useEffect(() => {
     let active = true;
     setActiveSessionId(sessionId);
@@ -326,7 +501,7 @@ export function WorkspacePage({
 
     const loadLast = new URLSearchParams(window.location.search).get("load") === "last";
     fetchActiveMatch(sessionId, loadLast)
-      .then((rawDoc) => {
+      .then(async (rawDoc) => {
         if (!active) return;
         const docMode: "doubles" | "singles" = rawDoc?.court?.mode === "singles" ? "singles" : "doubles";
         const doc = rawDoc?.players
@@ -340,6 +515,84 @@ export function WorkspacePage({
           : rawDoc;
         setMatchData(doc);
         if (doc.empty) {
+          if (!sessionId && !loadLast) {
+            const savedJobId = readStoredJobId();
+            const savedDraft = readStoredDraft();
+            let activeSt: any = null;
+            try {
+              activeSt = await pollAiProcessStatus(savedJobId || undefined);
+            } catch {}
+            if (!active) return;
+
+            const isLiveJob = activeSt && (activeSt.status === "QUEUED" || activeSt.status === "PROCESSING");
+            const isSavedDone = Boolean(savedJobId && activeSt && activeSt.status === "COMPLETED" && activeSt.match);
+            if (isLiveJob || isSavedDone) {
+              const urlUse = activeSt.videoUrl || savedDraft?.videoUrl || (activeSt.session_id ? `/api/sessions/${encodeURIComponent(activeSt.session_id)}/video` : "");
+              if (urlUse) setVideoSrc(urlUse);
+              if (typeof activeSt.draft_id === "string") draftIdRef.current = activeSt.draft_id;
+              else if (savedDraft?.draft_id) draftIdRef.current = savedDraft.draft_id;
+              if (typeof activeSt.video_version === "string") videoVersionRef.current = activeSt.video_version;
+              else if (savedDraft?.video_version) videoVersionRef.current = savedDraft.video_version;
+              const jMode: "singles" | "doubles" =
+                (activeSt.mode || savedDraft?.mode) === "singles" ? "singles" : "doubles";
+              modeRef.current = jMode;
+              setMode(jMode);
+              if (activeSt.title || savedDraft?.title) setSessionTitle(activeSt.title || savedDraft.title);
+              if (savedDraft?.width && savedDraft?.height) {
+                setVideoMetaDim({ width: savedDraft.width, height: savedDraft.height });
+              }
+              if (savedDraft?.fps) setUploadedFps(savedDraft.fps);
+              if (savedDraft?.durationSec) setVideoDurationSec(savedDraft.durationSec);
+              const rawPlayers = Array.isArray(activeSt.initial_players) && activeSt.initial_players.length
+                ? activeSt.initial_players.map((p: any, idx: number) => ({
+                    id: p.id,
+                    name: normalizePlayerName(p.name, idx, jMode),
+                    team: p.team,
+                    px: p.click_px,
+                  }))
+                : Array.isArray(savedDraft?.assignedPlayers)
+                  ? savedDraft.assignedPlayers
+                  : [];
+              playersRef.current = rawPlayers;
+              window.__assignedPlayers = rawPlayers;
+              setAssignedPlayers(rawPlayers);
+              const anc = Number.isInteger(activeSt.anchor_frame_idx)
+                ? activeSt.anchor_frame_idx
+                : savedDraft?.anchor_frame_idx ?? null;
+              setPlayerAnchorFrame(rawPlayers.length ? anc : null);
+              setHasUploadedVideo(true);
+              setIsEmpty(false);
+              setIsCalibMode(isLiveJob);
+              setActiveTab(isSavedDone ? "summary" : "setup");
+              void resumePollingJob(activeSt.job_id || savedJobId || undefined, activeSt);
+              return;
+            }
+            if (savedJobId) writeStoredJobId(null);
+            if (savedDraft?.videoUrl) {
+              draftIdRef.current = savedDraft.draft_id;
+              videoVersionRef.current = savedDraft.video_version;
+              const dMode: "singles" | "doubles" = savedDraft.mode === "singles" ? "singles" : "doubles";
+              modeRef.current = dMode;
+              setMode(dMode);
+              setVideoSrc(savedDraft.videoUrl);
+              setVideoMetaDim({ width: savedDraft.width || 1280, height: savedDraft.height || 720 });
+              setUploadedFps(savedDraft.fps || 30);
+              setVideoDurationSec(savedDraft.durationSec || 0);
+              if (savedDraft.title) setSessionTitle(savedDraft.title);
+              const dPlayers = Array.isArray(savedDraft.assignedPlayers) ? savedDraft.assignedPlayers : [];
+              playersRef.current = dPlayers;
+              window.__assignedPlayers = dPlayers;
+              setAssignedPlayers(dPlayers);
+              setPlayerAnchorFrame(dPlayers.length ? savedDraft.anchor_frame_idx ?? null : null);
+              setHasUploadedVideo(true);
+              setIsEmpty(false);
+              setIsCalibMode(true);
+              setActiveTab("setup");
+              setUploadStatusText("Đã khôi phục video đang thiết lập. Nhấn Phân tích video để tiếp tục.");
+              setUploadStatusTone("ok");
+              return;
+            }
+          }
           setIsEmpty(true);
           setVideoSrc("");
           setVideoDurationSec(0);
@@ -815,68 +1068,12 @@ export function WorkspacePage({
           click_px: p.px,
         })),
       });
-      activeJobIdRef.current = typeof startRes?.job_id === "string" ? startRes.job_id : undefined;
-
-      let pollErrors = 0;
-      while (true) {
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-        let st: any;
-        try {
-          st = await pollAiProcessStatus(activeJobIdRef.current);
-          pollErrors = 0;
-        } catch (pollErr: any) {
-          pollErrors += 1;
-          if (pollErrors >= 4) throw pollErr;
-          continue;
-        }
-        const pct = typeof st.progress === "number" ? Math.min(100, Math.max(0, st.progress)) : null;
-        setUploadProgressPct(pct);
-        if (st.status === "QUEUED") {
-          setUploadStatusText(
-            st.queue_position && st.queue_position > 1
-              ? `Đang xếp hàng chờ phân tích (vị trí #${st.queue_position})…`
-              : "Đang chuẩn bị phân tích…"
-          );
-        }
-        if (st.status === "PROCESSING") {
-          const phase = pct ?? 0;
-          setUploadStatusText(
-            phase >= 95 ? "Đang tổng hợp thống kê trận đấu…" :
-            phase >= 57 ? "Đang theo dõi đường cầu…" :
-            phase === 56 ? "Đang đối chiếu vị trí VĐV…" :
-            phase > 10 ? "Đang theo dõi di chuyển VĐV…" : "Đang chuẩn bị phân tích…"
-          );
-        }
-        if (st.status === "CANCELLED") {
-          setUploadStatusText("Đã hủy phân tích.");
-          setUploadStatusTone("neutral");
-          break;
-        }
-        if (st.status === "COMPLETED" && st.match) {
-          setMatchData(st.match);
-          setIsEmpty(false);
-          setIsCalibMode(false);
-          setActiveTab("summary");
-          if (Number(st.match.video?.duration_sec) > 0) {
-            setVideoDurationSec(Number(st.match.video.duration_sec));
-          }
-          const sfDone = st.match.video?.start_frame || 0;
-          if (sfDone > 0) {
-            setPendingSeekSec(sfDone / (st.match.video?.fps || analysisFps));
-          }
-          if (st.session_id) setActiveSessionId(st.session_id);
-          setUploadStatusText(`Hoàn tất phân tích (${st.match.shots.length} cú chạm cầu).`);
-          setUploadStatusTone("ok");
-          break;
-        }
-        if (["FAILED", "IDLE", "COMPLETED"].includes(st.status)) {
-          throw new Error(st.error || "Phân tích thất bại");
-        }
-      }
+      const jid = typeof startRes?.job_id === "string" ? startRes.job_id : undefined;
+      await resumePollingJob(jid, startRes);
     } catch (err: any) {
+      writeStoredJobId(null);
       setUploadStatusText(workflowErrorMessage(err, "Không thể phân tích video. Hãy thử lại."));
       setUploadStatusTone("error");
-    } finally {
       setIsProcessing(false);
       setUploadProgressPct(null);
     }

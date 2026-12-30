@@ -1,0 +1,179 @@
+{
+  "clip": "fixtures/clips/real_test_01.mp4",
+  "mode": "singles",
+  "dims_m": {
+    "width": 5.18,
+    "length": 13.4,
+    "net_y": 6.7
+  },
+  "notes": "BWF singles 1v1, rear broadcast with genuine mid-rally side-angle cut f=120-140, 854x480 @ 25fps (200f). FROZEN per Rule 4.",
+  "annotation_method": "visual_manual_frame_inspection",
+  "calib_points": [
+    {
+      "px": [
+        278.0,
+        250.0
+      ],
+      "court_m": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "px": [
+        576.0,
+        250.0
+      ],
+      "court_m": [
+        5.18,
+        0.0
+      ]
+    },
+    {
+      "px": [
+        250.47,
+        328.55
+      ],
+      "court_m": [
+        0.0,
+        6.7
+      ]
+    },
+    {
+      "px": [
+        605.15,
+        328.55
+      ],
+      "court_m": [
+        5.18,
+        6.7
+      ]
+    },
+    {
+      "px": [
+        210.0,
+        444.0
+      ],
+      "court_m": [
+        0.0,
+        13.4
+      ]
+    },
+    {
+      "px": [
+        648.0,
+        444.0
+      ],
+      "court_m": [
+        5.18,
+        13.4
+      ]
+    }
+  ],
+  "initial_players": [
+    {
+      "id": "p1",
+      "name": "A1",
+      "team": "A",
+      "color": "#2563EB",
+      "click_px": [
+        426.0,
+        388.0
+      ]
+    },
+    {
+      "id": "p2",
+      "name": "B1",
+      "team": "B",
+      "color": "#F59E0B",
+      "click_px": [
+        420.0,
+        286.0
+      ]
+    }
+  ],
+  "gt_shuttle_px": [
+    {
+      "frame": 0,
+      "x_px": 413.0,
+      "y_px": 224.0,
+      "visible": true
+    },
+    {
+      "frame": 24,
+      "x_px": 339.0,
+      "y_px": 95.0,
+      "visible": true
+    },
+    {
+      "frame": 64,
+      "x_px": 547.0,
+      "y_px": 248.0,
+      "visible": true
+    },
+    {
+      "frame": 184,
+      "x_px": 430.0,
+      "y_px": 131.0,
+      "visible": true
+    }
+  ],
+  "gt_shots": [
+    {
+      "idx": 1,
+      "rally_id": 1,
+      "frame": 10,
+      "player_id": "p1",
+      "shot_type": "Lift"
+    },
+    {
+      "idx": 2,
+      "rally_id": 1,
+      "frame": 44,
+      "player_id": "p2",
+      "shot_type": "Drop"
+    },
+    {
+      "idx": 3,
+      "rally_id": 1,
+      "frame": 68,
+      "player_id": "p1",
+      "shot_type": "Drive"
+    },
+    {
+      "idx": 4,
+      "rally_id": 1,
+      "frame": 86,
+      "player_id": "p2",
+      "shot_type": "Net"
+    },
+    {
+      "idx": 5,
+      "rally_id": 1,
+      "frame": 102,
+      "player_id": "p1",
+      "shot_type": "Lift"
+    },
+    {
+      "idx": 6,
+      "rally_id": 1,
+      "frame": 134,
+      "player_id": "p1",
+      "shot_type": "Smash"
+    },
+    {
+      "idx": 7,
+      "rally_id": 1,
+      "frame": 154,
+      "player_id": "p2",
+      "shot_type": "Lift"
+    },
+    {
+      "idx": 8,
+      "rally_id": 1,
+      "frame": 176,
+      "player_id": "p1",
+      "shot_type": "Clear"
+    }
+  ]
+}

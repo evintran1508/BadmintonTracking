@@ -56,10 +56,10 @@ export function GroupBCharts({
           <Card className="p-4 flex flex-col gap-3 flex-1">
             <div>
               <h3 className="text-sm font-semibold text-slate-900">
-                {analytics.isCalibrated ? "Tốc độ di chuyển theo thời gian (m/s)" : "Mức năng lượng tương đối theo thời gian"}
+                {analytics.hasMetricMovement ? "Tốc độ di chuyển theo thời gian (m/s)" : "Mức năng lượng tương đối theo thời gian"}
               </h3>
               <p className="text-xs text-slate-500">
-                {analytics.isCalibrated
+                {analytics.hasMetricMovement
                   ? `Tổng quãng đường: ${analytics.totalDistanceM ?? 0} m · Tốc độ tối đa: ${analytics.maxPlayerSpeedMps ?? 0} m/s · Tỷ lệ tấn công: ${analytics.attackDefense.attackPct !== null ? `${analytics.attackDefense.attackPct}%` : "--"}`
                   : `Theo dõi trực tiếp theo khung hình · Tỷ lệ tấn công: ${analytics.attackDefense.attackPct !== null ? `${analytics.attackDefense.attackPct}%` : "--"}`}
               </p>

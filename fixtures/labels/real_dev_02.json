@@ -1,0 +1,165 @@
+{
+  "clip": "fixtures/clips/real_dev_02.mp4",
+  "mode": "doubles",
+  "dims_m": {
+    "width": 6.1,
+    "length": 13.4,
+    "net_y": 6.7
+  },
+  "notes": "Club doubles 2v2, low angle, 854x480 @ 30fps (240f). Near-left partner p2 is clipped at left frame edge until f=148-196; adjacent court players visible left of net post.",
+  "annotation_method": "visual_manual_frame_inspection",
+  "calib_points": [
+    {
+      "px": [
+        638.92,
+        322.38
+      ],
+      "court_m": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "px": [
+        354.83,
+        324.97
+      ],
+      "court_m": [
+        6.1,
+        0.0
+      ]
+    },
+    {
+      "px": [
+        667.36,
+        367.85
+      ],
+      "court_m": [
+        0.0,
+        6.7
+      ]
+    },
+    {
+      "px": [
+        178.46,
+        366.27
+      ],
+      "court_m": [
+        6.1,
+        6.7
+      ]
+    },
+    {
+      "px": [
+        946.9,
+        814.88
+      ],
+      "court_m": [
+        0.0,
+        13.4
+      ]
+    },
+    {
+      "px": [
+        -851.8,
+        607.54
+      ],
+      "court_m": [
+        6.1,
+        13.4
+      ]
+    }
+  ],
+  "initial_players": [
+    {
+      "id": "p1",
+      "name": "A1",
+      "team": "A",
+      "color": "#2563EB",
+      "click_px": [
+        302.0,
+        434.0
+      ]
+    },
+    {
+      "id": "p2",
+      "name": "A2",
+      "team": "A",
+      "color": "#F59E0B",
+      "click_px": [
+        8.0,
+        355.0
+      ]
+    },
+    {
+      "id": "p3",
+      "name": "B1",
+      "team": "B",
+      "color": "#EC4899",
+      "click_px": [
+        398.0,
+        336.0
+      ]
+    },
+    {
+      "id": "p4",
+      "name": "B2",
+      "team": "B",
+      "color": "#8B5CF6",
+      "click_px": [
+        498.0,
+        342.0
+      ]
+    }
+  ],
+  "gt_shuttle_px": [
+    {
+      "frame": 112,
+      "x_px": 503.0,
+      "y_px": 224.0,
+      "visible": true
+    },
+    {
+      "frame": 144,
+      "x_px": 554.0,
+      "y_px": 242.0,
+      "visible": true
+    },
+    {
+      "frame": 228,
+      "x_px": 567.0,
+      "y_px": 211.0,
+      "visible": true
+    }
+  ],
+  "gt_shots": [
+    {
+      "idx": 1,
+      "rally_id": 1,
+      "frame": 12,
+      "player_id": "p1",
+      "shot_type": "Drive"
+    },
+    {
+      "idx": 2,
+      "rally_id": 1,
+      "frame": 152,
+      "player_id": "p1",
+      "shot_type": "Lift"
+    },
+    {
+      "idx": 3,
+      "rally_id": 1,
+      "frame": 212,
+      "player_id": "p1",
+      "shot_type": "Drive"
+    },
+    {
+      "idx": 4,
+      "rally_id": 1,
+      "frame": 234,
+      "player_id": "p4",
+      "shot_type": "Drive"
+    }
+  ]
+}

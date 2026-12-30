@@ -518,8 +518,18 @@ def create_app(
             "message": message,
             "queue_position": queue.queue_depth() if status == "QUEUED" else 0,
             "session_id": row.get("session_id") or None,
+            "title": row.get("title") or None,
             "error": error_msg,
         }
+        calib_raw = row.get("calib_json")
+        if calib_raw:
+            try:
+                c_obj = json.loads(str(calib_raw))
+                resp["mode"] = c_obj.get("mode") or None
+                resp["initial_players"] = c_obj.get("initial_players") or []
+                resp["anchor_frame_idx"] = c_obj.get("anchor_frame_idx")
+            except Exception:
+                pass
         if status == "COMPLETED":
             m_path = storage.resolve_local_path(str(row["match_json_path"]))
             if m_path and m_path.exists():

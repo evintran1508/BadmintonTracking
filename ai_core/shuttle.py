@@ -170,25 +170,43 @@ def _extract_heatmap_peak(
     pred_xy: Optional[Tuple[float, float]] = None,
 ) -> Dict[str, Any]:
     max_prob = float(np.max(hmap))
-    if max_prob < threshold:
+    has_pred = pred_xy is not None and pred_xy[0] is not None
+    low_thr = 0.20
+    if max_prob < (low_thr if has_pred else threshold):
         return {"x_px": None, "y_px": None, "visible": False, "conf": round(max_prob, 3)}
 
-    binary = (hmap >= threshold).astype(np.uint8) * 255
-    num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(binary)
-    if num_labels <= 1:
-        return {"x_px": None, "y_px": None, "visible": False, "conf": 0.0}
-
-    guide_xy = pred_xy if (pred_xy is not None and pred_xy[0] is not None) else prev_xy
-    # Shuttlecock blob in 512x288 is compact (usually 2 to 75 pixels)
-    candidates = _extract_blob_candidates(
-        hmap, num_labels, labels, stats, centroids, orig_w, orig_h, threshold, threshold, 2, 75, guide_xy
-    )
-    if not candidates:
+    guide_xy = pred_xy if has_pred else prev_xy
+    candidates: List[Tuple[float, int, float, float]] = []
+    num_labels = 0
+    labels = None
+    stats = None
+    centroids = None
+    if max_prob >= threshold:
+        binary = (hmap >= threshold).astype(np.uint8) * 255
+        num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(binary)
+        if num_labels > 1:
+            # Shuttlecock blob in 512x288 is compact (usually 2 to 75 pixels)
+            candidates = _extract_blob_candidates(
+                hmap, num_labels, labels, stats, centroids, orig_w, orig_h, threshold, threshold, 2, 75, guide_xy
+            )
+    if not candidates and has_pred:
+        # Kinematic-guided hysteresis recovery for faint motion-blurred shuttlecocks near prediction
+        low_bin = (hmap >= low_thr).astype(np.uint8) * 255
+        nl2, lbl2, st2, ct2 = cv2.connectedComponentsWithStats(low_bin)
+        if nl2 > 1:
+            max_gate = 36.0 * (orig_w / 1024.0)
+            low_cands = _extract_blob_candidates(
+                hmap, nl2, lbl2, st2, ct2, orig_w, orig_h, low_thr, low_thr, 2, 65, pred_xy
+            )
+            candidates = [
+                c for c in low_cands if math.hypot(c[2] - pred_xy[0], c[3] - pred_xy[1]) <= max_gate
+            ]
+    if not candidates and num_labels > 1 and labels is not None and stats is not None and centroids is not None:
         candidates = _extract_blob_candidates(
             hmap, num_labels, labels, stats, centroids, orig_w, orig_h, threshold, 0.55, 1, 600, guide_xy
         )
-        if not candidates:
-            return {"x_px": None, "y_px": None, "visible": False, "conf": round(max_prob, 3)}
+    if not candidates:
+        return {"x_px": None, "y_px": None, "visible": False, "conf": round(max_prob, 3)}
 
     if guide_xy is not None and guide_xy[0] is not None:
         def score_cand(c: Tuple[float, int, float, float]) -> float:
@@ -268,7 +286,7 @@ def _run_tracknetv3_windows(
     _ensure_torch_numpy_bridge()
 
     seq_len = 8
-    eff_stride = stride if stride is not None else (6 if is_cuda else 8)
+    eff_stride = stride if stride is not None else 6
     batch_inputs: List[np.ndarray] = []
     batch_meta: List[Tuple[int, int]] = []  # (buf_offset, valid_len_in_buf)
 
@@ -364,8 +382,8 @@ def _run_tracknetv3_sequence(
     bg_chw = (np.median(sampled, axis=0).astype(np.float32) / 255.0).transpose(2, 0, 1)
 
     is_cuda = str(device).startswith("cuda")
-    batch_chunks = 8 if is_cuda else 2
-    win_stride = 6 if is_cuda else 8
+    batch_chunks = 8 if is_cuda else 4
+    win_stride = 6
     step_span = win_stride * batch_chunks
     raw_out: List[Dict[str, Any]] = []
     carry_rgb: List[np.ndarray] = []
@@ -557,6 +575,49 @@ def clean_shuttle_trajectory(
                     if valid_hermite and math.hypot(xb - prev_hx, yb - prev_hy) <= max_step_px:
                         pts_interp = cand_pts
 
+            if pts_interp is None and 1 <= gap <= 5:
+                # Damped one-sided quadratic bridge (linear x, gravity-capped y) when Hermite lacks both tangents
+                fit_pts: Optional[List[Tuple[float, float, float]]] = None
+                if (
+                    a >= 2
+                    and cleaned[a - 1]["visible"] and not cleaned[a - 1].get("interpolated")
+                    and cleaned[a - 2]["visible"] and not cleaned[a - 2].get("interpolated")
+                ):
+                    fit_pts = [
+                        (float(a - 2), float(cleaned[a - 2]["x_px"]), float(cleaned[a - 2]["y_px"])),
+                        (float(a - 1), float(cleaned[a - 1]["x_px"]), float(cleaned[a - 1]["y_px"])),
+                        (float(a), xa, ya),
+                    ]
+                elif (
+                    b + 2 < n
+                    and cleaned[b + 1]["visible"] and not cleaned[b + 1].get("interpolated")
+                    and cleaned[b + 2]["visible"] and not cleaned[b + 2].get("interpolated")
+                ):
+                    fit_pts = [
+                        (float(b), xb, yb),
+                        (float(b + 1), float(cleaned[b + 1]["x_px"]), float(cleaned[b + 1]["y_px"])),
+                        (float(b + 2), float(cleaned[b + 2]["x_px"]), float(cleaned[b + 2]["y_px"])),
+                    ]
+                if fit_pts is not None:
+                    # Fit downward gravity accel from 3 consecutive points, damped and clamped
+                    y0, y1, y2 = fit_pts[0][2], fit_pts[1][2], fit_pts[2][2]
+                    acc_y = max(-2.5, min(6.5, (y2 - 2.0 * y1 + y0))) * 0.45
+                    span = float(b - a)
+                    cand_q: List[Tuple[float, float]] = []
+                    prev_qx, prev_qy = xa, ya
+                    ok_q = True
+                    for m in range(a + 1, b):
+                        t = (m - a) / span
+                        qx = xa * (1.0 - t) + xb * t
+                        qy = (ya * (1.0 - t) + yb * t) - 0.5 * acc_y * (m - a) * (b - m)
+                        if math.hypot(qx - prev_qx, qy - prev_qy) > max_step_px:
+                            ok_q = False
+                            break
+                        cand_q.append((round(qx, 2), round(qy, 2)))
+                        prev_qx, prev_qy = qx, qy
+                    if ok_q and math.hypot(xb - prev_qx, yb - prev_qy) <= max_step_px:
+                        pts_interp = cand_q
+
             if pts_interp is None:
                 pts_interp = [
                     (
@@ -735,9 +796,9 @@ def track_shuttle_in_video(
         if safe_start > 0:
             cap.set(cv2.CAP_PROP_POS_FRAMES, safe_start)
 
-        win_stride = 6 if is_cuda else 8
-        step_span = win_stride * (8 if is_cuda else 2)
-        shuttle_step = 1 if is_cuda else (3 if fps >= 48.0 else (2 if fps >= 24.0 else 1))
+        win_stride = 6 if is_cuda else 7
+        step_span = win_stride * (8 if is_cuda else 4)
+        shuttle_step = 1 if (is_cuda or fps <= 36.0) else 2
         chunk_rgb: List[np.ndarray] = []
         carry_rgb: List[np.ndarray] = []
         carry_hmap: List[Tuple[np.ndarray, int]] = []

@@ -6,6 +6,7 @@ import numpy as np
 
 MOTION_IN_DIM = 10
 DEFAULT_MOTION_MODEL_FILENAME = "player_motion_net_v1.pt"
+DEFAULT_V3_MOTION_FILENAME = "player_motion_v3.pt"
 _MOTION_CACHE: Dict[str, Dict[str, Any]] = {}
 
 
@@ -95,6 +96,12 @@ def default_motion_model_path(weights_dir: Optional[pathlib.Path] = None) -> pat
     return wdir / DEFAULT_MOTION_MODEL_FILENAME
 
 
+def default_v3_motion_model_path(weights_dir: Optional[pathlib.Path] = None) -> pathlib.Path:
+    root = pathlib.Path(__file__).resolve().parent.parent
+    wdir = pathlib.Path(weights_dir) if weights_dir else (root / "weights")
+    return wdir / DEFAULT_V3_MOTION_FILENAME
+
+
 def _extract_numpy_weights(state_dict: Dict[str, Any]) -> Dict[str, np.ndarray]:
     def _arr(key: str) -> np.ndarray:
         t = state_dict[key]
@@ -114,9 +121,16 @@ def _extract_numpy_weights(state_dict: Dict[str, Any]) -> Dict[str, np.ndarray]:
     }
 
 
-def load_player_motion_model(model_path: Optional[pathlib.Path] = None) -> Optional[Dict[str, Any]]:
+def load_player_motion_model(
+    model_path: Optional[pathlib.Path] = None,
+    weights_dir: Optional[pathlib.Path] = None,
+) -> Optional[Dict[str, Any]]:
     """Load trained PlayerMotionNet into a fast pure-NumPy inference bundle; raise loudly if corrupt."""
-    path = pathlib.Path(model_path) if model_path else default_motion_model_path()
+    if model_path is None:
+        v3_path = default_v3_motion_model_path(weights_dir)
+        path = v3_path if v3_path.exists() else default_motion_model_path(weights_dir)
+    else:
+        path = pathlib.Path(model_path)
     if not path.exists():
         return None
     cache_key = f"{path.resolve()}:{path.stat().st_mtime_ns}"

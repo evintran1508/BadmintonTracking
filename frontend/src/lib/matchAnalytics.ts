@@ -58,6 +58,7 @@ export interface PlayerComputedStat {
 
 export interface MatchAnalyticsResult {
   isCalibrated: boolean;
+  hasMetricMovement: boolean;
   score: { teamA: number; teamB: number };
   streaks: { maxStreakA: number; maxStreakB: number };
   ralliesCount: number;
@@ -421,6 +422,9 @@ export function computeMatchAnalytics(rawDoc: MatchDocument, edits?: SessionEdit
     };
   });
 
+  const hasMetricMovement = isCalibrated || players.some((p) => p.totalDistanceM !== null);
+  const hasZones = isCalibrated || players.some((p) => p.zonesPct !== null);
+
   // Sample running speed timeline every ~0.5s
   const stepFrames = Math.max(1, Math.round(fps * 0.5));
   const speedTimeline: Array<Record<string, number | string>> = [];
@@ -432,7 +436,7 @@ export function computeMatchAnalytics(rawDoc: MatchDocument, edits?: SessionEdit
     };
     for (const p of doc.players) {
       const pf = fr.players?.[p.id];
-      entry[p.id] = isCalibrated && pf?.speed_mps !== null && pf?.speed_mps !== undefined
+      entry[p.id] = hasMetricMovement && pf?.speed_mps !== null && pf?.speed_mps !== undefined
         ? Number((pf.speed_mps * 3.6).toFixed(1))
         : (pf?.energy ?? 0);
     }
@@ -444,14 +448,14 @@ export function computeMatchAnalytics(rawDoc: MatchDocument, edits?: SessionEdit
   const byShots = [...players].sort((a, b) => b.shotCount - a.shotCount);
   const mvp = players.length
     ? [...players].sort((a, b) => {
-        const ra = (isCalibrated ? byDist.findIndex((x) => x.id === a.id) : 0) + byShots.findIndex((x) => x.id === a.id);
-        const rb = (isCalibrated ? byDist.findIndex((x) => x.id === b.id) : 0) + byShots.findIndex((x) => x.id === b.id);
+        const ra = (hasMetricMovement ? byDist.findIndex((x) => x.id === a.id) : 0) + byShots.findIndex((x) => x.id === a.id);
+        const rb = (hasMetricMovement ? byDist.findIndex((x) => x.id === b.id) : 0) + byShots.findIndex((x) => x.id === b.id);
         return ra - rb || (b.totalDistanceM ?? 0) - (a.totalDistanceM ?? 0);
       })[0]
     : null;
-  const runningMachine = isCalibrated ? (byDist[0] || null) : null;
+  const runningMachine = hasMetricMovement ? (byDist[0] || null) : null;
   const bigHitter = byShots[0] || null;
-  const netKing = isCalibrated ? ([...players].sort((a, b) => (b.zonesPct?.front ?? 0) - (a.zonesPct?.front ?? 0))[0] || null) : null;
+  const netKing = hasZones ? ([...players].sort((a, b) => (b.zonesPct?.front ?? 0) - (a.zonesPct?.front ?? 0))[0] || null) : null;
 
   const possiblePositions = doc.frames.length * doc.players.length;
   let trackedPositions = 0;
@@ -473,6 +477,7 @@ export function computeMatchAnalytics(rawDoc: MatchDocument, edits?: SessionEdit
 
   return {
     isCalibrated,
+    hasMetricMovement,
     score: { teamA: finalScoreA, teamB: finalScoreB },
     streaks: { maxStreakA, maxStreakB },
     ralliesCount: rallies.length,

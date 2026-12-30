@@ -11,6 +11,7 @@ from ai_core.players import px_to_court_m, track_players_in_video
 from ai_core.shot_classifier import (
     extract_multiview_shot_features,
     extract_shot_features,
+    extract_v3_shot_features,
     predict_rally_shots_ml,
     predict_shot_type_ml,
 )
@@ -577,6 +578,7 @@ def detect_shots_and_rallies(
     court_length_m: float = 13.4,
     play_axis: Optional[Any] = None,
     multiview_classifier: Optional[Dict[str, Any]] = None,
+    v3_classifier: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     n = len(shuttle_frames)
     vis_indices = [i for i, sf in enumerate(shuttle_frames) if sf.get("visible") and sf.get("x_px") is not None]
@@ -1093,7 +1095,71 @@ def detect_shots_and_rallies(
             first_s["is_attack"] = first_s["shot_type"] in ("Smash", "Drop", "Net")
 
             # Run full-rally sequence ML classification (ShotSeqNet BiGRU + HGB v2) with opponent context
-            if H is not None and shot_classifier is not None:
+            # Version 3 unified 50D fused sequence classification (uses court meters when H is present)
+            if v3_classifier is not None and play_axis is not None:
+                v3_rows: List[np.ndarray] = []
+                v3_idxs: List[int] = []
+                v3_allow: List[bool] = []
+                for idx_r, s_item in enumerate(sub_shots):
+                    fs = float(s_item["_flight_sec"])
+                    if not (0.14 <= fs <= 2.6):
+                        continue
+                    prev_s = sub_shots[idx_r - 1] if idx_r > 0 else None
+                    prev_bh = max(45.0, 0.5 * (float(prev_s["_hitter_bh"]) + float(prev_s["_opp_bh"]))) if prev_s else 120.0
+                    fm = s_item.get("from_court_m")
+                    tm = s_item.get("to_court_m")
+                    has_cm = (H is not None and fm is not None and tm is not None)
+                    prev_from = tuple(prev_s["from_court_m"]) if (has_cm and prev_s and prev_s.get("from_court_m")) else None
+                    prev_to = tuple(prev_s["to_court_m"]) if (has_cm and prev_s and prev_s.get("to_court_m")) else None
+                    opp_raw = s_item.get("_opp_pos_m")
+                    opp_tup = (float(opp_raw[0]), float(opp_raw[1])) if (has_cm and opp_raw is not None) else None
+                    is_srv_slot = idx_r == 0 and is_clean_serve
+                    v3_rows.append(
+                        extract_v3_shot_features(
+                            start_px=tuple(s_item["contact_px"]),
+                            end_px=tuple(s_item["landing_px"]),
+                            flight_sec=fs,
+                            is_overhead=bool(s_item["_is_overhead"]),
+                            hitter_foot_px=s_item.get("_hitter_foot_px"),
+                            hitter_bh=float(s_item["_hitter_bh"]),
+                            opp_foot_px=s_item.get("_opp_foot_px"),
+                            opp_bh=float(s_item["_opp_bh"]),
+                            next_hitter_foot_px=s_item.get("_recv_foot_px"),
+                            play_axis=play_axis,
+                            launch_speed_px_30=float(s_item["_v_after_30"]),
+                            end_speed_px_30=float(s_item["_end_v_30"]),
+                            launch_dy_px_30=float(s_item["_launch_dy_30"]),
+                            chord_rise_px=float(s_item["_chord_rise_px"]),
+                            apex_t_frac=float(s_item["_apex_t_frac"]),
+                            fps=fps,
+                            is_first_in_rally=is_srv_slot,
+                            shot_index_in_rally=idx_r,
+                            prev_is_overhead=bool(prev_s["_is_overhead"]) if prev_s else None,
+                            prev_flight_sec=float(prev_s["_flight_sec"]) if prev_s else None,
+                            prev_peak_rise_bh=(float(prev_s["_chord_rise_px"]) / prev_bh) if prev_s else None,
+                            from_m=(float(fm[0]), float(fm[1])) if has_cm else None,
+                            to_m=(float(tm[0]), float(tm[1])) if has_cm else None,
+                            hitter_m=(float(fm[0]), float(fm[1])) if has_cm else None,
+                            opp_m=opp_tup,
+                            prev_from_m=prev_from,
+                            prev_to_m=prev_to,
+                            court_width_m=court_width_m,
+                            court_length_m=court_length_m,
+                        )
+                    )
+                    v3_idxs.append(idx_r)
+                    v3_allow.append(is_srv_slot)
+                if v3_rows:
+                    v3_preds = predict_rally_shots_ml(v3_classifier, np.vstack(v3_rows), allow_serve_mask=v3_allow)
+                    for pos_i, idx_r in enumerate(v3_idxs):
+                        ml_lbl, ml_conf = v3_preds[pos_i]
+                        s_item = sub_shots[idx_r]
+                        if idx_r == 0 and is_clean_serve and (s_item["speed_kmh"] is None or s_item["speed_kmh"] < 105.0) and float(s_item["_v_after_30"]) < 18.0 * (frame_h_est / 720.0):
+                            s_item["shot_type"] = "Serve"
+                        elif ml_conf >= 0.36:
+                            s_item["shot_type"] = ml_lbl
+                        s_item["is_attack"] = s_item["shot_type"] in ("Smash", "Drop", "Net")
+            elif H is not None and shot_classifier is not None:
                 net_y_m = court_length_m * 0.5
                 valid_ml_indices: List[int] = []
                 seq_feat_rows: List[np.ndarray] = []
@@ -1150,8 +1216,8 @@ def detect_shots_and_rallies(
                             s_item["shot_type"] = ml_lbl
                         s_item["is_attack"] = s_item["shot_type"] in ("Smash", "Drop", "Net")
 
-            # Multi-view 28D sequence classification for uncalibrated / side / oblique cameras
-            if H is None and multiview_classifier is not None and play_axis is not None:
+            # Multi-view 28D sequence classification fallback when V3 is unavailable
+            if v3_classifier is None and H is None and multiview_classifier is not None and play_axis is not None:
                 mv_rows: List[np.ndarray] = []
                 mv_idxs: List[int] = []
                 mv_allow: List[bool] = []

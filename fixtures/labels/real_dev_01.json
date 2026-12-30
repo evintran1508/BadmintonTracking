@@ -1,0 +1,192 @@
+{
+  "clip": "fixtures/clips/real_dev_01.mp4",
+  "mode": "doubles",
+  "dims_m": {
+    "width": 6.1,
+    "length": 13.4,
+    "net_y": 6.7
+  },
+  "notes": "BWF doubles 2v2, rear broadcast, 854x480 @ 25fps (200f). Doubles rotation between p1 (black tights) and p2 (dark-green shorts) around f=60-80.",
+  "annotation_method": "visual_manual_frame_inspection",
+  "calib_points": [
+    {
+      "px": [
+        271.0,
+        232.0
+      ],
+      "court_m": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "px": [
+        581.0,
+        232.0
+      ],
+      "court_m": [
+        6.1,
+        0.0
+      ]
+    },
+    {
+      "px": [
+        226.82,
+        308.25
+      ],
+      "court_m": [
+        0.0,
+        6.7
+      ]
+    },
+    {
+      "px": [
+        625.9,
+        308.25
+      ],
+      "court_m": [
+        6.1,
+        6.7
+      ]
+    },
+    {
+      "px": [
+        147.0,
+        446.0
+      ],
+      "court_m": [
+        0.0,
+        13.4
+      ]
+    },
+    {
+      "px": [
+        707.0,
+        446.0
+      ],
+      "court_m": [
+        6.1,
+        13.4
+      ]
+    }
+  ],
+  "initial_players": [
+    {
+      "id": "p1",
+      "name": "A1",
+      "team": "A",
+      "color": "#2563EB",
+      "click_px": [
+        308.0,
+        388.0
+      ]
+    },
+    {
+      "id": "p2",
+      "name": "A2",
+      "team": "A",
+      "color": "#F59E0B",
+      "click_px": [
+        498.0,
+        404.0
+      ]
+    },
+    {
+      "id": "p3",
+      "name": "B1",
+      "team": "B",
+      "color": "#EC4899",
+      "click_px": [
+        381.0,
+        271.0
+      ]
+    },
+    {
+      "id": "p4",
+      "name": "B2",
+      "team": "B",
+      "color": "#8B5CF6",
+      "click_px": [
+        416.0,
+        250.0
+      ]
+    }
+  ],
+  "gt_shuttle_px": [
+    {
+      "frame": 36,
+      "x_px": 327.0,
+      "y_px": 160.0,
+      "visible": true
+    },
+    {
+      "frame": 80,
+      "x_px": 535.0,
+      "y_px": 226.0,
+      "visible": true
+    },
+    {
+      "frame": 120,
+      "x_px": 287.0,
+      "y_px": 214.0,
+      "visible": true
+    },
+    {
+      "frame": 192,
+      "x_px": 522.0,
+      "y_px": 179.0,
+      "visible": true
+    }
+  ],
+  "gt_shots": [
+    {
+      "idx": 1,
+      "rally_id": 1,
+      "frame": 34,
+      "player_id": "p3",
+      "shot_type": "Drop"
+    },
+    {
+      "idx": 2,
+      "rally_id": 1,
+      "frame": 54,
+      "player_id": "p2",
+      "shot_type": "Lift"
+    },
+    {
+      "idx": 3,
+      "rally_id": 1,
+      "frame": 68,
+      "player_id": "p4",
+      "shot_type": "Smash"
+    },
+    {
+      "idx": 4,
+      "rally_id": 1,
+      "frame": 88,
+      "player_id": "p1",
+      "shot_type": "Lift"
+    },
+    {
+      "idx": 5,
+      "rally_id": 1,
+      "frame": 108,
+      "player_id": "p3",
+      "shot_type": "Drop"
+    },
+    {
+      "idx": 6,
+      "rally_id": 1,
+      "frame": 132,
+      "player_id": "p2",
+      "shot_type": "Clear"
+    },
+    {
+      "idx": 7,
+      "rally_id": 1,
+      "frame": 170,
+      "player_id": "p2",
+      "shot_type": "Net"
+    }
+  ]
+}

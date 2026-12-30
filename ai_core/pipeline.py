@@ -17,6 +17,11 @@ import cv2
 import numpy as np
 from scipy.signal import savgol_filter
 from ai_core.court import adapt_calib_points_for_singles, auto_detect_court_points, calibrate_court
+from ai_core.court_metric import (
+    auto_detect_metric_homographies,
+    mask_implausible_motion,
+    validate_metric_homography,
+)
 from ai_core.metrics import compute_player_metrics, compute_uncalibrated_player_metrics
 from ai_core.players import (
     assign_and_stitch_tracks,
@@ -40,8 +45,10 @@ from ai_core.player_motion import (
 from ai_core.shot_classifier import (
     default_model_path,
     default_multiview_model_path,
+    default_v3_shot_model_path,
     load_multiview_shot_classifier,
     load_shot_classifier,
+    load_v3_shot_classifier,
 )
 from ai_core.shots import detect_shots_and_rallies
 from ai_core.shuttle import TRACKNET_H, TRACKNET_W, require_tracknet_weights, track_shuttle_in_video
@@ -447,10 +454,51 @@ def run_pipeline(
         H_inv = None
         dims_m = None
 
+    # Real meters & court-based player filtering on ANY camera angle: solve orientation-agnostic
+    # court homography BEFORE mode detection and stitching. Kept separate from rear-view `court.calibrated`
+    # so Sân 2D stays gated while meters, player count, and V3 shot classification use full geometry.
+    metric_H: Optional[np.ndarray] = None
+    metric_info: Optional[Dict[str, Any]] = None
+    t_metric_start = time.perf_counter()
+    if not calibrated and player_detector_fn is None and keyframe_raw_unfiltered:
+        try:
+            px_val_dets = [
+                [
+                    {
+                        "foot_px": [
+                            (float(d["bbox_px"][0]) + float(d["bbox_px"][2])) * 0.5,
+                            float(d["bbox_px"][3]),
+                        ],
+                        "bbox_px": d["bbox_px"],
+                    }
+                    for d in raw_d
+                    if d.get("bbox_px") and len(d["bbox_px"]) >= 4
+                ]
+                for raw_d in keyframe_raw_unfiltered
+            ]
+            for metric_res in auto_detect_metric_homographies(video_path, start_frame=safe_start, total_frames=total_frames):
+                metric_H_cand = np.array(metric_res["homography_img_to_court"], dtype=np.float64).reshape(3, 3)
+                metric_chk = validate_metric_homography(metric_H_cand, px_val_dets, mode=resolved_mode)
+                if metric_chk["ok"]:
+                    metric_H = metric_H_cand
+                    metric_info = {**{k: v for k, v in metric_res.items() if k != "homography_img_to_court"}, **metric_chk}
+                    break
+        except Exception:
+            metric_H = None
+            metric_info = None
+    metric_court_sec = time.perf_counter() - t_metric_start
+
+    active_H: Optional[np.ndarray] = H if (calibrated and H is not None) else metric_H
+    active_dims: Optional[Dict[str, float]] = (
+        dims_m
+        if (calibrated and dims_m is not None)
+        else ({"width": 6.1, "length": 13.4, "net_y": 6.7} if metric_H is not None else None)
+    )
+
     if req_mode == "auto" and keyframe_raw_unfiltered:
         sample_step_m = max(1, len(keyframe_raw_unfiltered) // 12)
         mode_res = detect_match_mode_from_frames(
-            keyframe_raw_unfiltered[::sample_step_m], H, dims_m, vh, vw, play_axis=play_axis
+            keyframe_raw_unfiltered[::sample_step_m], active_H, active_dims, vh, vw, play_axis=play_axis
         )
         if mode_res.get("frames_evaluated", 0) > 0:
             resolved_mode = mode_res["mode"]
@@ -470,6 +518,8 @@ def run_pipeline(
                         H = np.array(court_meta["homography_img_to_court"], dtype=np.float64).reshape(3, 3)
                         H_inv = np.linalg.inv(H)
                         dims_m = court_meta["dims_m"]
+                        active_H = H
+                        active_dims = dims_m
                 except Exception:
                     pass
     if keyframe_raw_unfiltered and (not calibrated or req_mode == "auto"):
@@ -477,8 +527,8 @@ def run_pipeline(
             [
                 dict(item)
                 for item in (
-                    filter_court_player_detections(raw_d, H, dims_m, vh, vw, mode=resolved_mode)
-                    if (H is not None and dims_m is not None)
+                    filter_court_player_detections(raw_d, active_H, active_dims, vh, vw, mode=resolved_mode)
+                    if (active_H is not None and active_dims is not None)
                     else filter_image_player_detections(raw_d, vh, vw, mode=resolved_mode, play_axis=play_axis)
                 )
             ]
@@ -497,26 +547,26 @@ def run_pipeline(
             raise ValueError("Khung gán VĐV nằm ngoài đoạn phân tích. Hãy chọn đoạn dài hơn hoặc gán lại VĐV.")
         anchor_index = keyframe_indices.index(anchor_offset)
     if not initial_players and keyframe_raw:
-        seed_dets = select_best_seed_frame_dets(keyframe_raw, mode=resolved_mode, dims_m=dims_m, play_axis=play_axis)
+        seed_dets = select_best_seed_frame_dets(keyframe_raw, mode=resolved_mode, dims_m=active_dims, play_axis=play_axis)
         anchor_index = next(i for i, dets in enumerate(keyframe_raw) if dets is seed_dets)
         lo_n = max(0, anchor_index - 15)
         hi_n = min(len(keyframe_raw), anchor_index + 16)
         merged_seed = recover_missing_players_from_neighbors(
-            seed_dets, keyframe_raw[lo_n:hi_n], mode=resolved_mode, dims_m=dims_m, play_axis=play_axis
+            seed_dets, keyframe_raw[lo_n:hi_n], mode=resolved_mode, dims_m=active_dims, play_axis=play_axis
         )
         initial_players = auto_init_players_from_detections(
-            merged_seed, mode=resolved_mode, dims_m=dims_m, fill_missing=False, play_axis=play_axis
+            merged_seed, mode=resolved_mode, dims_m=active_dims, fill_missing=False, play_axis=play_axis
         )
 
     report_progress(56, f"Đang ghép nối vị trí người chơi ({total_frames} khung)...")
     motion_model = None
     mv_motion_model = None
     if player_detector_fn is None:
-        motion_model = load_player_motion_model(default_motion_model_path(weights_dir))
+        motion_model = load_player_motion_model(weights_dir=weights_dir)
         mv_motion_model = load_multiview_player_motion_model(default_multiview_motion_model_path(weights_dir))
     if initial_players:
         kf_assigned, _switches = assign_and_stitch_tracks(
-            keyframe_raw, initial_players, H, stride_frames=eff_stride, anchor_index=anchor_index,
+            keyframe_raw, initial_players, active_H, stride_frames=eff_stride, anchor_index=anchor_index,
             motion_model=motion_model, play_axis=play_axis, mv_motion_model=mv_motion_model,
         )
         assigned_per_frame = _interpolate_assigned_tracks(
@@ -552,13 +602,20 @@ def run_pipeline(
     player_frames_wrapped = [{"i": i, "players": assigned_per_frame[i]} for i in range(total_frames)]
     shot_clf = None
     mv_shot_clf = None
+    v3_shot_clf = None
     if shuttle_detector_fn is None:
-        shot_clf = load_shot_classifier(default_model_path(weights_dir))
-        mv_shot_clf = load_multiview_shot_classifier(default_multiview_model_path(weights_dir))
+        v3_shot_clf = load_v3_shot_classifier(default_v3_shot_model_path(weights_dir))
+        if v3_shot_clf is None:
+            shot_clf = load_shot_classifier(default_model_path(weights_dir))
+            mv_shot_clf = load_multiview_shot_classifier(default_multiview_model_path(weights_dir))
         active_name = (
-            mv_shot_clf.get("model_name", "MultiView_v2")
-            if (H is None and mv_shot_clf is not None)
-            else (shot_clf.get("model_name", "model") if shot_clf is not None else "quy tắc hình học Tầng 1")
+            v3_shot_clf.get("model_name", "V3")
+            if v3_shot_clf is not None
+            else (
+                mv_shot_clf.get("model_name", "MultiView_v2")
+                if (active_H is None and mv_shot_clf is not None)
+                else (shot_clf.get("model_name", "model") if shot_clf is not None else "quy tắc hình học Tầng 1")
+            )
         )
         report_progress(95, f"Đang tổng hợp các pha cầu ({active_name})...")
     else:
@@ -566,15 +623,16 @@ def run_pipeline(
     shots, rallies = detect_shots_and_rallies(
         shuttle_frames,
         player_frames_wrapped,
-        H,
+        active_H,
         fps=fps,
         frame_h=vh,
         player_teams={p["id"]: p["team"] for p in initial_players},
         shot_classifier=shot_clf,
-        court_width_m=float(dims_m["width"]) if dims_m else 6.1,
-        court_length_m=float(dims_m["length"]) if dims_m else 13.4,
+        court_width_m=float(active_dims["width"]) if active_dims else 6.1,
+        court_length_m=float(active_dims["length"]) if active_dims else 13.4,
         play_axis=play_axis,
         multiview_classifier=mv_shot_clf,
+        v3_classifier=v3_shot_clf,
     )
 
     shot_frames_by_player: Dict[str, List[int]] = {}
@@ -593,6 +651,37 @@ def run_pipeline(
             ]
         frames_metrics, summary = compute_player_metrics(
             raw_trajs, fps=fps, shot_frames_by_player=shot_frames_by_player, excluded_frames=closeup_frames
+        )
+    elif metric_H is not None:
+        def _foot_to_m(det: Optional[Dict[str, Any]]) -> Optional[Tuple[float, float]]:
+            fp = det.get("foot_px") if det else None
+            if not fp:
+                return None
+            v = metric_H @ np.array([float(fp[0]), float(fp[1]), 1.0], dtype=np.float64)
+            if abs(float(v[2])) < 1e-9:
+                return None
+            return float(v[0] / v[2]), float(v[1] / v[2])
+
+        metric_trajs: Dict[str, List[Optional[Tuple[float, float]]]] = {
+            p["id"]: [_foot_to_m(assigned_per_frame[i].get(p["id"])) for i in range(total_frames)]
+            for p in initial_players
+        }
+        from ai_core.metrics import load_metrics_config
+
+        mc_cfg = load_metrics_config().get("metric_court", {})
+        dropped_total = 0
+        for pid_m in list(metric_trajs):
+            metric_trajs[pid_m], dropped = mask_implausible_motion(
+                metric_trajs[pid_m],
+                fps,
+                float(mc_cfg.get("max_plausible_speed_mps", 9.0)),
+                float(mc_cfg.get("speed_window_sec", 0.20)),
+            )
+            dropped_total += dropped
+        if metric_info is not None:
+            metric_info["unmeasured_frames"] = dropped_total
+        frames_metrics, summary = compute_player_metrics(
+            metric_trajs, fps=fps, shot_frames_by_player=shot_frames_by_player, excluded_frames=closeup_frames
         )
     else:
         frames_metrics, summary = compute_uncalibrated_player_metrics(
@@ -618,7 +707,7 @@ def run_pipeline(
             pm = frames_metrics[i].get(pid, {})
             raw_det = assigned_per_frame[i].get(pid)
             if raw_det and (raw_det.get("foot_court_m") is not None or raw_det.get("foot_px") is not None):
-                cm_val = pm.get("foot_court_m") or raw_det.get("foot_court_m")
+                cm_val = pm.get("foot_court_m") if (calibrated or metric_H is not None) else None
                 xm, ym = (cm_val[0], cm_val[1]) if cm_val is not None else (None, None)
                 fp_val = raw_det.get("foot_px")
                 fx, fy = (fp_val[0], fp_val[1]) if fp_val is not None else (None, None)
@@ -739,6 +828,8 @@ def run_pipeline(
                 "total_frames": total_frames,
                 "duration_sec": dur_val,
                 "calibrated": calibrated,
+                "metric_court_sec": round(metric_court_sec, 3),
+                "metric_homography": metric_info,
                 "mode": resolved_mode,
                 "player_stride_effective": eff_stride,
                 "shots_count": len(shots),

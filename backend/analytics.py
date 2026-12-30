@@ -272,7 +272,7 @@ def compute_session_analytics(
         ),
         "movement": (
             "Khá" if (calibrated and reproj_err is not None and float(reproj_err) <= 0.25)
-            else ("Trung bình" if calibrated else "Tọa độ khung hình")
+            else ("Trung bình" if calibrated else ("Tự động đo theo vạch sân" if has_any_dist else "Tọa độ khung hình"))
         ),
         "shuttle_speed": (
             "Trung bình"
